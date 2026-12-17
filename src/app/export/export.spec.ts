@@ -1,0 +1,50 @@
+import { PDFDocument } from 'pdf-lib';
+import { unzipSync, strFromU8 } from 'fflate';
+import { toCsv } from './csv';
+import { toZip } from './zip';
+import { StampRow } from '../engine/batch';
+
+const row = (p: Partial<StampRow>): StampRow => ({
+  id: 1, file: 'x.pdf', path: 'x.pdf', page: 1, pages: 2, number: '', numberType: '', system: '', state: '',
+  readFrom: '', status: 'Renamed', note: '', newName: '', fields: {}, ...p,
+});
+
+describe('toCsv', () => {
+  it('starts with a BOM, quotes commas, quotes and newlines, one column per field key', () => {
+    const csv = toCsv([row({ number: 'N1', fields: { first_party: 'A, "B"\nC' } }), row({ number: 'N2', fields: { grn: '9' } })]);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    const header = csv.slice(1).split('\r\n')[0];
+    expect(header).toContain('first_party');
+    expect(header).toContain('grn');
+    expect(csv).toContain('"A, ""B""\nC"');
+  });
+  it('neutralises spreadsheet formulas coming from document text', () => {
+    expect(toCsv([row({ fields: { first_party: '=HYPERLINK("x")' } })])).toContain(`"'=HYPERLINK(""x"")"`);
+  });
+});
+
+describe('toZip', () => {
+  it('splits a 2-page PDF into renamed/ and check/ entries, one page each, plus the CSV', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage(); doc.addPage();
+    const file = new File([await doc.save() as BlobPart], 'x.pdf', { type: 'application/pdf' });
+    const rows = [
+      row({ page: 1, number: 'IN-KA00000000000001X', status: 'Renamed', newName: 'renamed/IN-KA00000000000001X.pdf' }),
+      row({ page: 2, status: 'No stamp found', newName: 'check/x_p2.pdf' }),
+    ];
+    const zip = unzipSync(new Uint8Array(await (await toZip(rows, new Map([['x.pdf', file]]))).arrayBuffer()));
+    expect(Object.keys(zip).sort()).toEqual(['check/x_p2.pdf', 'renamed/IN-KA00000000000001X.pdf', 'stamp-list.csv']);
+    for (const name of ['check/x_p2.pdf', 'renamed/IN-KA00000000000001X.pdf'])
+      expect((await PDFDocument.load(zip[name])).getPageCount()).toBe(1);
+    expect(strFromU8(zip['stamp-list.csv'])).toContain('IN-KA00000000000001X');
+  });
+  it('two check files with the same name from different folders do not overwrite each other', async () => {
+    const doc = await PDFDocument.create(); doc.addPage();
+    const bytes = await doc.save();
+    const files = new Map([['a/1.pdf', new File([bytes as BlobPart], '1.pdf')], ['b/1.pdf', new File([bytes as BlobPart], '1.pdf')]]);
+    const rows = [row({ file: '1.pdf', path: 'a/1.pdf', pages: 1, status: 'No stamp found', newName: 'check/1_p1.pdf' }),
+                  row({ file: '1.pdf', path: 'b/1.pdf', pages: 1, status: 'No stamp found', newName: 'check/1_p1.pdf' })];
+    const zip = unzipSync(new Uint8Array(await (await toZip(rows, files)).arrayBuffer()));
+    expect(Object.keys(zip).filter((k) => k.startsWith('check/')).sort()).toEqual(['check/1_p1 (2).pdf', 'check/1_p1.pdf']);
+  });
+});
