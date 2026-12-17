@@ -1,25 +1,9 @@
-// Clean-up for poor scans: greyscale -> light blur -> Otsu black/white. Joins speckled QR dots back together.
+// Clean-up for poor scans: greyscale, 2x bicubic, Otsu black/white (any blur is done by the canvas).
 
 export function toGrey(img: ImageData): Uint8ClampedArray {
   const d = img.data, g = new Uint8ClampedArray(img.width * img.height);
   for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = (d[i] * 306 + d[i + 1] * 601 + d[i + 2] * 117 + 512) >> 10;
   return g;
-}
-
-/** 3x3 box blur (the Python version used a 5x5 Gaussian; a box blur does the same job here). */
-export function boxBlur(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(g.length);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let s = 0, n = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const xx = x + dx, yy = y + dy;
-        if (xx >= 0 && yy >= 0 && xx < w && yy < h) { s += g[yy * w + xx]; n++; }
-      }
-      out[y * w + x] = s / n;
-    }
-  }
-  return out;
 }
 
 /** Otsu's threshold: the grey level that best separates ink from paper. */
@@ -40,13 +24,43 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
   return best;
 }
 
-export function toBlackWhite(img: ImageData): ImageData {
-  const g = boxBlur(toGrey(img), img.width, img.height), t = otsuThreshold(g);
-  const out = new Uint8ClampedArray(img.width * img.height * 4);
+/** 'up2' = 2x bicubic, read as grey, then (if no QR yet) as Otsu black/white: one upscale serves both. */
+export type Cleanup = 'none' | 'bw' | 'up2';
+
+/** A grey image as RGBA ImageData; with a threshold, pure black/white. */
+export function rgba(g: Uint8ClampedArray, width: number, height: number, threshold = -1): ImageData {
+  const out = new Uint8ClampedArray(width * height * 4);
   for (let j = 0; j < g.length; j++) {
-    const v = g[j] > t ? 255 : 0;
+    const v = threshold < 0 ? g[j] : g[j] > threshold ? 255 : 0;
     out[j * 4] = out[j * 4 + 1] = out[j * 4 + 2] = v;
     out[j * 4 + 3] = 255;
   }
-  return { width: img.width, height: img.height, data: out, colorSpace: 'srgb' } as ImageData;
+  return { width, height, data: out, colorSpace: 'srgb' } as ImageData;
+}
+
+/** 2x bicubic upscale of a grey image, the same as OpenCV's INTER_CUBIC (a = -0.75), which the Python
+ *  version used. The browser's own canvas scaling blurs differently and lost QR codes Python read. */
+export function upscale2x(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
+  // At exactly 2x every output pixel sits 0.25 or 0.75 between source pixels, so two weight sets suffice.
+  const k = (x: number) => (x = Math.abs(x), x <= 1 ? 1.25 * x ** 3 - 2.25 * x ** 2 + 1 : -0.75 * (x ** 3 - 5 * x ** 2 + 8 * x - 4));
+  const wts = (t: number) => [k(1 + t), k(t), k(1 - t), k(2 - t)];
+  const W = [wts(0.75), wts(0.25)]; // even output: floor = k - 1, t = 0.75; odd: floor = k, t = 0.25
+  const clamp = (v: number, n: number) => (v < 0 ? 0 : v >= n ? n - 1 : v);
+  const tap = (o: number) => (o >> 1) - 1 + (o & 1); // source index of the first of 4 taps, minus 1
+  const rows = new Float32Array(w * 2 * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w * 2; x++) {
+    const f = tap(x), c = W[x & 1]; let s = 0;
+    for (let i = 0; i < 4; i++) s += c[i] * g[y * w + clamp(f + i - 1, w)];
+    rows[y * w * 2 + x] = s;
+  }
+  const out = new Uint8ClampedArray(w * 2 * h * 2);
+  for (let y = 0; y < h * 2; y++) {
+    const f = tap(y), c = W[y & 1];
+    for (let x = 0; x < w * 2; x++) {
+      let s = 0;
+      for (let i = 0; i < 4; i++) s += c[i] * rows[clamp(f + i - 1, h) * w * 2 + x];
+      out[y * w * 2 + x] = Math.round(s); // Uint8ClampedArray saturates to 0..255
+    }
+  }
+  return out;
 }

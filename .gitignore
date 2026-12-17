@@ -49,3 +49,5 @@ Thumbs.db
 *.csv
 *.zip
 .superpowers/
+proxy.samples.json
+serve.log

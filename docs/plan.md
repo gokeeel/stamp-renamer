@@ -87,7 +87,7 @@ export function findMatches(g: Gathered[]): Match[]                  // every sy
 **Files:** `src/app/engine/image.ts` + spec.
 
 **Produces:** `toGrey(img: ImageData): Uint8ClampedArray`, `boxBlur(g, w, h): Uint8ClampedArray`,
-`otsuThreshold(g): number`, `toBlackWhite(img: ImageData): ImageData`
+`otsuThreshold(g): number`, `upscale2x(g, w, h)`, `rgba(g, w, h, threshold?): ImageData`
 
 - [ ] Tests: `otsuThreshold` on a 50/50 split of values 20 and 220 returns a value in [20, 220); a uniform image doesn't throw.
 - [ ] FAIL → implement → PASS → commit.

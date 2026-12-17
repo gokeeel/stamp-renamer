@@ -23,8 +23,8 @@ export class EngineService {
   private decode: Decode = (image, cleanup) => {
     this.worker ??= this.startWorker();
     const id = ++this.nextId;
-    return new Promise((resolve) => {
-      this.pending.set(id, (r) => resolve(r.codes));
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, (r) => (r.error ? reject(new Error(`Barcode reader failed: ${r.error}`)) : resolve(r.codes)));
       this.worker!.postMessage({ id, image, cleanup }, [image.data.buffer]);
     });
   };

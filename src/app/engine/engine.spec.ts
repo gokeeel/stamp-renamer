@@ -1,16 +1,29 @@
-import { otsuThreshold, toBlackWhite } from './image';
+import { otsuThreshold, rgba, upscale2x } from './image';
 import { finalise, StampRow } from './batch';
 
 describe('image clean-up', () => {
+  it('upscale2x matches OpenCV INTER_CUBIC (what the Python version used)', () => {
+    const g = new Uint8ClampedArray([10, 200, 30, 90, 250, 0, 128, 64, 5, 77, 180, 220]);
+    const cv = [[0, 45, 189, 198, 66, 15, 69, 100], [65, 94, 145, 136, 73, 46, 69, 82], [241, 177, 72, 34, 84, 96, 66, 48],
+      [243, 164, 31, 10, 113, 154, 114, 91], [71, 61, 44, 77, 143, 187, 185, 185], [0, 0, 51, 117, 161, 208, 228, 242]].flat();
+    const out = upscale2x(g, 4, 3);
+    expect(out.length).toBe(cv.length);
+    out.forEach((v, i) => expect(Math.abs(v - cv[i])).toBeLessThanOrEqual(1));
+  });
   it('otsuThreshold splits a two-tone image between the tones', () => {
     const g = new Uint8ClampedArray(100).map((_, i) => (i < 50 ? 20 : 220));
     const t = otsuThreshold(g);
     expect(t).toBeGreaterThanOrEqual(20);
     expect(t).toBeLessThan(220);
   });
+  it('rgba keeps grey levels, or with a threshold leaves only black and white', () => {
+    const g = new Uint8ClampedArray([0, 100, 200, 255]);
+    expect([...rgba(g, 2, 2).data.filter((_, i) => i % 4 === 0)]).toEqual([0, 100, 200, 255]);
+    expect([...rgba(g, 2, 2, 150).data.filter((_, i) => i % 4 === 0)]).toEqual([0, 0, 255, 255]);
+  });
   it('a uniform image does not throw and stays one colour', () => {
     const img = { width: 2, height: 2, data: new Uint8ClampedArray(16).fill(128) } as ImageData;
-    const out = toBlackWhite(img);
+    const out = rgba(new Uint8ClampedArray(4).fill(128), 2, 2, otsuThreshold(new Uint8ClampedArray(4).fill(128)));
     expect(new Set(out.data).size).toBeLessThanOrEqual(2); // grey values all equal, alpha 255
   });
 });

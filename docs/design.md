@@ -63,7 +63,7 @@ portal version/                      Angular 22, standalone components, signals
 │  │   match.ts          gathered texts -> best match (number, type, fields)
 │  ├─ engine/
 │  │   page-reader.ts    one page -> text-layer readers -> barcode passes -> StampRow
-│  │   image.ts          greyscale, blur, Otsu black/white on ImageData
+│  │   image.ts          greyscale, 2x bicubic, Otsu black/white on ImageData
 │  │   engine.worker.ts  Web Worker: runs files page by page, posts progress + rows
 │  ├─ export/
 │  │   csv.ts  xlsx.ts  zip.ts (splits pages with pdf-lib, names <number>.pdf)
@@ -94,10 +94,14 @@ Every page goes through the same three steps:
    - If the text layer is invisible OCR text (text-rendering mode 3, the kind a phone or scanner app
      adds), it is used only as a hint and must be confirmed by a code.
    - If no number is found yet, or the text needs confirming, read the codes on the page, cheapest pass
-     first. Stop as soon as a valid number turns up:
-     1. 300 dpi greyscale;
-     2. 600 dpi;
-     3. 600 dpi, blurred, converted to black-and-white (Otsu).
+     first. Stop as soon as a QR (or Code 39) number turns up; a Code 128 alone holds no fields, so
+     the search for the QR goes on and the barcode is the fallback:
+     1. the page rendered at 300 dpi;
+     2. the scan's own pixels as stored in the PDF, enlarged 2x (bicubic, like OpenCV's INTER_CUBIC),
+        read as grey and as Otsu black-and-white. pdf.js renders scans differently from the Python
+        version's pdfium; reading the stored pixels recovered 14 stamps the rendered page lost;
+     3. the page at 600 dpi;
+     4. the page at 600 dpi, blurred, converted to black-and-white (Otsu).
 
      Each pass reads every QR, Code 128 and Code 39 on the page.
 2. **Unwrap.** A code that is a SHCIL envelope (`ES01BG…` → base64 → gzip → data block, three
