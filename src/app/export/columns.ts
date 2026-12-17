@@ -16,4 +16,4 @@ export function columns(rows: StampRow[]): { header: string; value: (r: StampRow
 
 /** Text from a document must never run as a spreadsheet formula. */
 export const safeCell = (v: string | number) =>
-  typeof v === 'string' && /^[=+@\t\r]|^-(?!\d)/.test(v) ? `'${v}` : v;
+  typeof v === 'string' && /^[=+\-@\t\r＝＋－＠]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v) ? `'${v}` : v;

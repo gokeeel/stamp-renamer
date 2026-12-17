@@ -20,6 +20,9 @@ describe('toCsv', () => {
   });
   it('neutralises spreadsheet formulas coming from document text', () => {
     expect(toCsv([row({ fields: { first_party: '=HYPERLINK("x")' } })])).toContain(`"'=HYPERLINK(""x"")"`);
+    expect(toCsv([row({ fields: { a: '-2+3+cmd|x' } })])).toContain(`"'-2+3+cmd|x"`);
+    expect(toCsv([row({ fields: { a: '＝1+1' } })])).toContain(`"'＝1+1"`);
+    expect(toCsv([row({ fields: { a: '-120' } })])).toContain(',-120');
   });
 });
 
