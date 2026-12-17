@@ -1,0 +1,40 @@
+{
+  "name": "portal",
+  "version": "0.0.0",
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test"
+  },
+  "private": true,
+  "packageManager": "npm@11.6.2",
+  "dependencies": {
+    "@angular/common": "^21.2.0",
+    "@angular/compiler": "^21.2.0",
+    "@angular/core": "^21.2.0",
+    "@angular/forms": "^21.2.0",
+    "@angular/platform-browser": "^21.2.0",
+    "@angular/router": "^21.2.0",
+    "@fontsource/poppins": "^5.3.1",
+    "bootstrap": "^5.3.9",
+    "boxicons": "^2.1.4",
+    "exceljs": "^4.4.0",
+    "fflate": "^0.8.4",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "rxjs": "~7.8.0",
+    "tslib": "^2.3.0",
+    "zxing-wasm": "^3.1.9"
+  },
+  "devDependencies": {
+    "@angular/build": "^21.2.33",
+    "@angular/cli": "^21.2.33",
+    "@angular/compiler-cli": "^21.2.0",
+    "jsdom": "^28.0.0",
+    "prettier": "^3.8.1",
+    "typescript": "~5.9.2",
+    "vitest": "^4.0.8"
+  }
+}

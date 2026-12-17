@@ -1,0 +1,43 @@
+
+/* DOQFY design tokens, copied from uat.doqfy.in :root */
+:root {
+  --theme-color: #612E86;
+  --theme-color-dark: #4a2165;
+  --theme-color-faint-10: rgba(97, 46, 134, 0.06);
+  --theme-color-faint-30: #F0EBF3;
+  --theme-color-faint-50: #EBD0FD;
+  --theme-border-color: #E8ECF3;
+  --theme-bg-light: #f6f8fb;
+  --status-completed-bg: rgba(38, 188, 25, 0.1);   --status-completed-color: #1c8c12;
+  --status-progress-bg: rgba(255, 152, 0, 0.15);   --status-progress-color: #c77700;
+  --status-rejected-bg: rgba(225, 94, 53, 0.15);   --status-rejected-color: #e15e35;
+  --status-muted-bg: #eef0f4;                       --status-muted-color: #5b6270;
+  --bs-body-font-family: "Poppins", sans-serif;
+  --bs-body-color: #2a2a2a;
+  --bs-body-bg: var(--theme-bg-light);
+  --bs-primary: var(--theme-color);
+  --bs-primary-rgb: 97, 46, 134;
+  --bs-link-color: var(--theme-color);
+}
+
+body { font-family: "Poppins", sans-serif; font-size: 0.875rem; }
+
+.btn { border-radius: 0.5rem; font-weight: 500; font-size: 0.8rem; }
+.btn-primary { --bs-btn-bg: var(--theme-color); --bs-btn-border-color: var(--theme-color);
+  --bs-btn-hover-bg: var(--theme-color-dark); --bs-btn-hover-border-color: var(--theme-color-dark);
+  --bs-btn-active-bg: var(--theme-color-dark); --bs-btn-disabled-bg: var(--theme-color); }
+.btn-outline-primary { --bs-btn-color: var(--theme-color); --bs-btn-border-color: var(--theme-color);
+  --bs-btn-hover-bg: var(--theme-color); --bs-btn-hover-border-color: var(--theme-color);
+  --bs-btn-active-bg: var(--theme-color-dark); }
+
+.card-doqfy { background: #fff; border: 1px solid var(--theme-border-color); border-radius: 0.75rem; }
+
+.badge-status { font-size: 0.7rem; font-weight: 600; padding: 0.25rem 0.55rem; border-radius: 0.375rem; }
+.badge-Renamed { background: var(--status-completed-bg); color: var(--status-completed-color); }
+.badge-Duplicate, .badge-Error { background: var(--status-rejected-bg); color: var(--status-rejected-color); }
+.badge-Check { background: var(--status-progress-bg); color: var(--status-progress-color); }
+.badge-No-stamp-found { background: var(--status-muted-bg); color: var(--status-muted-color); }
+
+.form-select, .form-control { font-size: 0.85rem; border-radius: 0.375rem; }
+.form-select:focus, .form-control:focus { border-color: var(--theme-color);
+  box-shadow: 0 0 0 0.15rem var(--theme-color-faint-30); }
