@@ -1,0 +1,95 @@
+import { unwrapShcil } from './shcil-envelope';
+import { findMatches } from './match';
+import { javaMap, shcilQr } from './test-fixtures';
+
+describe('unwrapShcil', () => {
+  it('reads CODE:value lines (doc.securecode.data)', async () => {
+    const qr = await shcilQr('19:doc.securecode.data', 'CERTID:IN-KA00000000000000X\n03:IN-KA00000000000000X\n28:500\n');
+    const f = await unwrapShcil(qr);
+    expect(f['certificate_no']).toBe('IN-KA00000000000000X');
+    expect(f['stamp_duty']).toBe('500');
+  });
+
+  it('keeps CERTID over 103 and stores the linked certificate (Punjab split duty)', async () => {
+    const qr = await shcilQr('8:ods.data', 'CERTID:IN-PB00000000000002S\n27:IN-PB00000000000001S\n103:IN-PB00000000000002S\n28:5\n');
+    const f = await unwrapShcil(qr);
+    expect(f['certificate_no']).toBe('IN-PB00000000000002S');
+    expect(f['linked_certificate']).toBe('IN-PB00000000000001S');
+  });
+
+  it('reads the 2018 Java map variant', async () => {
+    const qr = await shcilQr('8:ods.data', javaMap([
+      ['Purchased by', 'Y BANK'], ['CERTID', 'IN-DL00000000000000Q'], ['Stamp Duty Amount(Rs.)', '100\n (One Hundred only)'],
+      ['Certificate No.', 'IN-DL00000000000000Q'], ['Consideration Price (Rs.)', null], ['First Party', 'Y BANK'],
+    ]));
+    const f = await unwrapShcil(qr);
+    expect(f['certificate_no']).toBe('IN-DL00000000000000Q');
+    expect(f['first_party']).toBe('Y BANK');
+    expect(f['consideration_price']).toBe('');
+  });
+
+  it('throws on a malformed QR', async () => {
+    await expect(unwrapShcil('ES01BG!!notbase64')).rejects.toThrow();
+    await expect(unwrapShcil('HTTPS://example.com')).rejects.toThrow();
+  });
+});
+
+describe('findMatches', () => {
+  it('SHCIL from unwrapped fields: number, state, duty with commas stripped', async () => {
+    const f = await unwrapShcil(await shcilQr('8:ods.data', 'CERTID:IN-AS00000000000000S\n28:1,30,00,000\n11:A\n'));
+    const [m] = findMatches([{ text: '', fields: f, from: 'QR' }]);
+    expect([m.system, m.number, m.numberType, m.state, m.fields['stamp_duty'], m.from])
+      .toEqual(['SHCIL e-Stamp', 'IN-AS00000000000000S', 'Certificate No.', 'AS', '13000000', 'QR']);
+  });
+
+  it('SHCIL from a digital text layer', () => {
+    const [m] = findMatches([{ text: 'e-Stamp Certificate No. : IN-KA12345678901234Y Issue Date', from: 'Text' }]);
+    expect([m.number, m.state]).toEqual(['IN-KA12345678901234Y', 'KA']);
+  });
+
+  it('Kerala Treasury serial and amount', () => {
+    const qr = 'e-Stamp Serial Number: 202425000000000001\nVerification Code: 1V\nAmount of Stamp Paper Purchased in Numeral:100\nFirst Party Name: A';
+    const [m] = findMatches([{ text: qr, from: 'QR' }]);
+    expect([m.system, m.number, m.state, m.fields['stamp_duty']]).toEqual(['Kerala Treasury', '202425000000000001', 'KL', '100']);
+  });
+
+  it('Bihar pipe-separated QR', () => {
+    const [m] = findMatches([{ text: 'BR000000000000000000001|100|100|0|0|0|SOME BANK|', from: 'QR' }]);
+    expect([m.system, m.number, m.state, m.fields['stamp_duty'], m.fields['first_party']])
+      .toEqual(['Bihar', 'BR000000000000000000001', 'BR', '100', 'SOME BANK']);
+  });
+
+  it('Jharkhand receipt from text and from QR, typed Receipt No.', () => {
+    const t = findMatches([{ text: 'Receipt Number : 00109f1effc73b7cb41b GRN Number : 2600000000', from: 'Text' }]);
+    const q = findMatches([{ text: '00109f1effc73b7cb41b-Date:08/Dec/2026 12:01:10 pm-Amount:120-SOME BANK-Agreement-Bokaro', from: 'QR' }]);
+    expect([t[0].number, t[0].numberType, t[0].state, t[0].fields['grn']]).toEqual(['00109f1effc73b7cb41b', 'Receipt No.', 'JH', '2600000000']);
+    expect([q[0].number, q[0].fields['stamp_duty'], q[0].fields['first_party']]).toEqual(['00109f1effc73b7cb41b', '120', 'SOME BANK']);
+  });
+
+  it('Haryana e-GRAS only when the page mentions GRN; GRN never becomes the number', () => {
+    const [m] = findMatches([{ text: 'Certificate No. R0B2026L621 GRN No. 162964987 Stamp Duty Paid : 300', from: 'Text' }]);
+    expect([m.system, m.number, m.state, m.fields['grn']]).toEqual(['Haryana e-GRAS', 'R0B2026L621', 'HR', '162964987']);
+    expect(findMatches([{ text: 'Certificate No. R0B2026L621', from: 'Text' }])).toEqual([]);
+  });
+
+  it('Haryana Code 39: letters required, digits-only GRN ignored', () => {
+    expect(findMatches([{ text: 'R0B2026L621', from: 'Code 39' }])[0].number).toBe('R0B2026L621');
+    expect(findMatches([{ text: '162964987', from: 'Code 39' }])).toEqual([]);
+  });
+
+  it('Code 128 SHCIL certificate fallback', () => {
+    const [m] = findMatches([{ text: 'IN-GJ70842021960439V', from: 'Code 128' }]);
+    expect([m.number, m.state]).toEqual(['IN-GJ70842021960439V', 'GJ']);
+  });
+
+  it('two different numbers -> two matches; the same number twice -> one', () => {
+    const two = findMatches([{ text: 'IN-KA00000000000001X and IN-KA00000000000002X', from: 'Text' }]);
+    const one = findMatches([{ text: 'IN-KA00000000000001X', from: 'Text' }, { text: 'IN-KA00000000000001X', from: 'Code 128' }]);
+    expect(two.length).toBe(2);
+    expect(one.length).toBe(1);
+  });
+
+  it('a link-only QR (Haryana, MP SAMPADA) matches nothing', () => {
+    expect(findMatches([{ text: 'http://egrashry.nic.in/webpages/reports/stamp_rpt.aspx?x=1', from: 'QR' }])).toEqual([]);
+  });
+});
