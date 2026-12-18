@@ -71,7 +71,7 @@
         </div>
       </div>
       @if (view() === 'table') { <app-stamp-table [rows]="rows()" (open)="showPreview($event)" /> }
-      @else { <app-sheet-view [rows]="rows()" /> }
+      @else { <app-sheet-view [rows]="rows()" (edited)="engine.edit($event.id, $event.change)" /> }
     </section>
   }
 </main>

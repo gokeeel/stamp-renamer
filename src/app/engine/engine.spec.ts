@@ -1,5 +1,5 @@
 import { otsuThreshold, rgba, upscale2x } from './image';
-import { finalise, StampRow } from './batch';
+import { editNumber, finalise, StampRow } from './batch';
 
 describe('image clean-up', () => {
   it('upscale2x matches OpenCV INTER_CUBIC (what the Python version used)', () => {
@@ -51,5 +51,26 @@ describe('finalise', () => {
   it('a Check row with two numbers on one page is never renamed', () => {
     const [r] = finalise([row({ number: '', status: 'Check', note: 'two stamp numbers on one page' })]);
     expect(r.newName).toBe('check/a_p1.pdf');
+  });
+});
+
+describe('editNumber (a person corrects a number in Sheet view)', () => {
+  it('typing a number on an unread page renames it and marks it Edited', () => {
+    const [r] = finalise([editNumber(row({ status: 'No stamp found', file: 's.pdf' }), ' IN-KA15673950072278V ')]);
+    expect([r.number, r.status, r.readFrom, r.newName]).toEqual(['IN-KA15673950072278V', 'Renamed', 'Edited', 'renamed/IN-KA15673950072278V.pdf']);
+    expect(r.note).toContain('Edited by hand');
+  });
+  it('clearing the number sends the page back to check/', () => {
+    const [r] = finalise([editNumber(row({ number: 'IN-KA15673950072278V' }), '')]);
+    expect([r.status, r.newName]).toEqual(['No stamp found', 'check/a_p1.pdf']);
+  });
+  it('fixing one of a duplicate pair releases the other', () => {
+    const dup = finalise([row({ id: 1, number: 'R0B2026L608', file: '26.pdf' }), row({ id: 2, number: 'R0B2026L608', file: '27.pdf' })]);
+    const out = finalise([dup[0], editNumber(dup[1], 'R0B2026L598')]);
+    expect(out.map((r) => r.status)).toEqual(['Renamed', 'Renamed']);
+  });
+  it('an Error row (unreadable file) cannot be given a number', () => {
+    const r = row({ status: 'Error', note: 'Password-protected PDF' });
+    expect(editNumber(r, 'IN-KA15673950072278V')).toBe(r);
   });
 });

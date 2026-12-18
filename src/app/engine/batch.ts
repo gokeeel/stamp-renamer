@@ -4,7 +4,7 @@ export type Status = 'Renamed' | 'Duplicate' | 'Check' | 'No stamp found' | 'Err
 
 export interface StampRow {
   id: number; file: string; path: string; page: number; pages: number;
-  number: string; numberType: NumberType | ''; system: string; state: string; readFrom: Source | '';
+  number: string; numberType: NumberType | ''; system: string; state: string; readFrom: Source | 'Edited' | '';
   status: Status; note: string; newName: string; fields: Record<string, string>;
 }
 
@@ -23,4 +23,22 @@ export function finalise(rows: StampRow[]): StampRow[] {
       : `check/${stem(r.file)}_p${r.page}.pdf`;
     return { ...r, status, note, newName };
   });
+}
+
+/**
+ * Does a hand-typed number look wrong? Returns a short reason (the row becomes Check), or null to accept it.
+ * `row` is the page it was typed on: its system, state and what the reader saw, for context.
+ */
+export function numberProblem(number: string, row: StampRow): string | null {
+  // TODO(human)
+  return null;
+}
+
+/** A person corrects a number in Sheet view. finalise() afterwards re-checks duplicates and names. */
+export function editNumber(r: StampRow, value: string): StampRow {
+  if (r.status === 'Error') return r; // the file itself could not be read: nothing to rename
+  const number = value.trim();
+  const problem = number ? numberProblem(number, r) : null;
+  const status: Status = !number ? 'No stamp found' : problem ? 'Check' : 'Renamed';
+  return { ...r, number, status, readFrom: 'Edited', note: ['Edited by hand', problem].filter(Boolean).join(': ') };
 }

@@ -37,6 +37,11 @@ export class EngineService {
 
   clear(): void { this.rows.set([]); this.files.clear(); }
 
+  /** Apply a person's correction to one row, then re-run the batch rules (duplicates, names). */
+  edit(id: number, change: (r: StampRow) => StampRow): void {
+    this.rows.update((rows) => finalise(rows.map((r) => (r.id === id ? change(r) : r))));
+  }
+
   async run(inputs: InputFile[]): Promise<void> {
     const startedAt = Date.now();
     for (const [k, { file, path }] of inputs.entries()) {
