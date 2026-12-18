@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, ElementRef, HostListener, inject, signal, viewChild } from '@angular/core';
 import { EngineService, InputFile } from './engine/engine.service';
-import { StampRow } from './engine/batch';
+import { editNumber, StampRow } from './engine/batch';
 import { download, fromDrop, fromInput, isClutter } from './files';
-import { StampTable } from './ui/stamp-table';
+import { NumberEdit, StampTable } from './ui/stamp-table';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
 
@@ -23,7 +23,9 @@ export class App {
   protected readonly dragging = signal(false);
   protected readonly batchName = signal('stamps');
   protected readonly preview = signal<StampRow | null>(null);
+  protected readonly zoom = signal(1);
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('previewCanvas');
+  private readonly exportBox = viewChild<ElementRef<HTMLElement>>('exportBox');
   private readonly now = signal(Date.now());
 
   protected readonly tiles = computed(() => {
@@ -41,6 +43,10 @@ export class App {
     const s = Math.max(0, Math.round((this.now() - this.progress().startedAt) / 1000));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   });
+  protected readonly totalTime = computed(() => {
+    const { startedAt, finishedAt } = this.progress(), s = Math.max(0, Math.round((finishedAt - startedAt) / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  });
   protected readonly percent = computed(() => {
     const p = this.progress();
     return p.files && p.pages ? Math.round((p.done / p.pages) * (p.fileNo / p.files) * 100) : 0; // share of pages found so far x share of files opened
@@ -51,20 +57,28 @@ export class App {
   @HostListener('window:beforeunload', ['$event'])
   protected warnIfRunning(e: BeforeUnloadEvent) { if (this.progress().running) e.preventDefault(); }
 
+  /** A click outside the Export menu closes it; so does Escape. */
+  @HostListener('document:click', ['$event'])
+  protected closeMenu(e: MouseEvent) { if (!this.exportBox()?.nativeElement.contains(e.target as Node)) this.exportOpen.set(false); }
+  @HostListener('document:keydown.escape')
+  protected closeOnEscape() { this.exportOpen.set(false); }
+
   protected async onDrop(e: DragEvent) {
     e.preventDefault();
     this.dragging.set(false);
-    if (e.dataTransfer) this.start(await fromDrop(e.dataTransfer.items));
+    if (e.dataTransfer) this.start(await fromDrop(e.dataTransfer.items), true);
   }
 
+  /** The browser itself asks before reading a chosen folder; picked files and drops get the same check from us. */
   protected onPick(input: HTMLInputElement) {
-    if (input.files?.length) this.start(fromInput(input.files));
+    if (input.files?.length) this.start(fromInput(input.files), !input.webkitdirectory);
     input.value = ''; // picking the same folder again must fire change
   }
 
-  private start(inputs: InputFile[]) {
+  private start(inputs: InputFile[], ask: boolean) {
     const files = inputs.filter((i) => !isClutter(i.path)).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
     if (!files.length || this.progress().running) return;
+    if (ask && !confirm(`Read ${files.length} file${files.length > 1 ? 's' : ''} on this computer? Nothing is uploaded.`)) return;
     this.batchName.set(files[0].path.includes('/') ? files[0].path.split('/')[0] : 'stamps');
     this.engine.clear();
     this.preview.set(null);
@@ -84,8 +98,20 @@ export class App {
     }
   }
 
+  protected editNumber({ id, number }: NumberEdit) { this.engine.edit(id, (r) => editNumber(r, number)); }
+
+  protected zoomBy(step: number) { this.zoom.update((z) => Math.min(4, Math.max(0.5, +(z + step).toFixed(2)))); }
+
+  /** Ctrl + wheel (and a trackpad pinch, which the browser sends as one) zooms the certificate, not the page. */
+  protected onWheel(e: WheelEvent) {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    this.zoomBy(e.deltaY < 0 ? 0.25 : -0.25);
+  }
+
   protected async showPreview(r: StampRow) {
     this.preview.set(r);
+    this.zoom.set(1);
     const img = await this.engine.preview(r.path, r.page);
     const c = this.canvas()?.nativeElement;
     if (!img || !c || this.preview() !== r) return;

@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import { StampRow } from '../engine/batch';
 
+export interface NumberEdit { id: number; number: string }
+
 @Component({
   selector: 'app-stamp-table',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -24,7 +26,12 @@ import { StampRow } from '../engine/batch';
           @for (r of shown(); track r.id) {
             <tr>
               <td class="text-muted">{{ r.id }}</td>
-              <td class="mono">{{ r.number || '—' }}</td>
+              <td class="mono" [class.edited]="r.readFrom === 'Edited'">
+                @if (editing() === r.id) {
+                  <input #box class="form-control form-control-sm mono" [value]="r.number" (keydown.enter)="save(r, box.value)"
+                         (keydown.escape)="editing.set(0)" (blur)="save(r, box.value)" aria-label="Stamp number" />
+                } @else { {{ r.number || '—' }} }
+              </td>
               <td>{{ r.numberType }}</td><td>{{ r.system }}</td><td>{{ r.state }}</td>
               <td>{{ r.fields['stamp_duty'] }}</td><td class="nowrap">{{ r.fields['issued'] }}</td>
               <td class="file" [title]="r.path">{{ r.path }}</td>
@@ -33,7 +40,11 @@ import { StampRow } from '../engine/batch';
               <td><span class="badge-status badge-{{ r.status.replaceAll(' ', '-') }}" [title]="r.note">{{ r.status }}</span>
                 @if (r.note) { <div class="note">{{ r.note }}</div> }</td>
               <td class="file mono" [title]="r.newName">{{ r.newName }}</td>
-              <td>@if (r.page) { <button class="eye" (click)="open.emit(r)" [attr.aria-label]="'Preview page ' + r.page"><i class="bx bx-show"></i></button> }</td>
+              <td class="actions">
+                @if (r.page) { <button class="act" (click)="open.emit(r)" title="Preview" [attr.aria-label]="'Preview page ' + r.page"><i class="bx bx-show"></i></button> }
+                @if (r.status !== 'Error') { <button class="act" (click)="startEdit(r)" title="Edit number" aria-label="Edit number"><i class="bx bx-edit-alt"></i></button> }
+                <button class="act del" (click)="remove(r)" title="Remove from list" aria-label="Remove row"><i class="bx bx-trash"></i></button>
+              </td>
             </tr>
           }
         </tbody>
@@ -50,11 +61,19 @@ import { StampRow } from '../engine/batch';
     .file { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .nowrap { white-space: nowrap; }
     .note { font-size: .68rem; color: #777; max-width: 220px; }
-    .eye { border: 0; background: none; color: var(--theme-color); font-size: 1.25rem; }`,
+    .actions { white-space: nowrap; }
+    .act { border: 0; background: none; color: var(--theme-color); font-size: 1.15rem; padding: 0 .15rem; }
+    .act.del { color: var(--status-rejected-color); }
+    .edited { background: #fff8c5; }
+    td input { min-width: 190px; }`,
 })
 export class StampTable {
   readonly rows = input.required<StampRow[]>();
   readonly open = output<StampRow>();
+  readonly edited = output<NumberEdit>();
+  readonly removed = output<number>();
+  /** Row id whose number is being edited; 0 = none. */
+  protected readonly editing = signal(0);
   protected readonly statuses = ['Renamed', 'Duplicate', 'Check', 'No stamp found', 'Error'];
   protected readonly state = signal('');
   protected readonly status = signal('');
@@ -68,4 +87,20 @@ export class StampTable {
       && (!this.from() || r.readFrom === this.from()) && (!q || r.number.toLowerCase().includes(q) || r.path.toLowerCase().includes(q)));
   });
   protected sel = (e: Event) => (e.target as HTMLInputElement).value;
+
+  protected startEdit(r: StampRow) {
+    this.editing.set(r.id);
+    setTimeout(() => document.querySelector<HTMLInputElement>('app-stamp-table td input')?.select()); // after it renders
+  }
+
+  protected save(r: StampRow, value: string) {
+    if (this.editing() !== r.id) return; // Enter already saved; the blur that follows must not save twice
+    this.editing.set(0);
+    if (value.trim() !== r.number) this.edited.emit({ id: r.id, number: value });
+  }
+
+  protected remove(r: StampRow) {
+    const what = r.number || (r.page ? `${r.path}, page ${r.page}` : r.path);
+    if (confirm(`Remove ${what} from the list? It will not be in the exports.`)) this.removed.emit(r.id);
+  }
 }

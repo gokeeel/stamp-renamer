@@ -1,15 +1,23 @@
 import type { Cleanup } from './image';
-import { OPS, PDFPageProxy } from 'pdfjs-dist';
+import { getDocument, OPS, PDFPageProxy } from 'pdfjs-dist';
 import { findMatches, Gathered, Match, Source } from '../readers/match';
 import { unwrapShcil } from '../readers/shcil-envelope';
 import { StampRow } from './batch';
 
 export type Decode = (image: ImageData, cleanup: Cleanup) => Promise<{ text: string; format: string }[]>;
+/** Fetches a Haryana e-GRAS QR link (through our relay) and returns the soft copy's text. */
+export type Portal = (link: string) => Promise<string>;
+const EGRAS = /^https?:\/\/egrashry\.nic\.in\//i;
+/** DOQFY's own QR (a link that repeats the certificate number) is never a source: the issuer's code is. */
+const DOQFY = /doqfy\.in/i;
+/** A Code 128 certificate barcode or an e-franking Data Matrix names a page only when no e-Stamp code is found:
+ *  Bihar stamp paper carries a franking imprint next to its e-Stamp QR, and the certificate number is the one wanted. */
+const strong = (m: Match) => m.from !== 'Code 128' && m.from !== 'Data Matrix';
 export type PageResult = Pick<StampRow, 'number' | 'numberType' | 'system' | 'state' | 'readFrom' | 'status' | 'note' | 'fields'>;
 
 type Ops = Awaited<ReturnType<PDFPageProxy['getOperatorList']>>;
 interface PdfImage { width: number; height: number; bitmap?: ImageBitmap; data?: Uint8ClampedArray; kind?: number }
-const FORMAT_SOURCE: Record<string, Source> = { QRCode: 'QR', Code128: 'Code 128', Code39: 'Code 39' };
+const FORMAT_SOURCE: Record<string, Source> = { QRCode: 'QR', DataMatrix: 'Data Matrix', Code128: 'Code 128', Code39: 'Code 39' };
 
 export async function render(page: PDFPageProxy, dpi: number, blur = false): Promise<ImageData> {
   const viewport = page.getViewport({ scale: dpi / 72 });
@@ -89,7 +97,7 @@ function result(m: Match, status: PageResult['status'], note = ''): PageResult {
 const EMPTY: PageResult = { number: '', numberType: '', system: '', state: '', readFrom: '', status: 'No stamp found', note: '', fields: {} };
 
 /** One page -> its stamp number. Text layer first; codes when there is no trusted text or fields are missing. */
-export async function readPage(page: PDFPageProxy, decode: Decode): Promise<PageResult> {
+export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Portal): Promise<PageResult> {
   const ops = await page.getOperatorList({ intent: 'print' }); // same intent as render(): pdf.js parses the page once
   const { text, ocr } = await pageText(page, ops);
   const textMatches = text ? findMatches([{ text, from: ocr ? 'OCR text' : 'Text' }]) : [];
@@ -99,6 +107,7 @@ export async function readPage(page: PDFPageProxy, decode: Decode): Promise<Page
 
   // Before any render(): once a 'print' render finishes, pdf.js frees the page's images and would never hand them over.
   const scans = await embeddedImages(page, ops);
+  const scanCopies = scans.map((i) => new ImageData(new Uint8ClampedArray(i.data), i.width, i.height)); // pass 2 hands the originals away
 
   // Cheapest first, the same order as the Python version; each pass rescued at least one real scan.
   // The embedded pass reads the scan's own pixels (2x bicubic, read as grey and Otsu black/white): pdf.js's page rendering
@@ -107,15 +116,23 @@ export async function readPage(page: PDFPageProxy, decode: Decode): Promise<Page
     async () => decode(await render(page, 300), 'none'),
     // Up to 300 dpi (4300 px covers legal-size stamp paper) the scan is enlarged 2x; a 600 dpi scan is big enough as it is.
     async () => (await Promise.all(scans.map((i) => decode(i, Math.max(i.width, i.height) <= 4300 ? 'up2' : 'none')))).flat(),
+    // Coloured imprints (pink e-franking): the darkest channel turns the ink dark; the 300 dpi page, then the scan itself.
+    async () => [...await decode(await render(page, 300), 'ink'), ...(await Promise.all(scanCopies.map((i) => decode(i, 'ink')))).flat()],
     async () => decode(await render(page, 600), 'none'),
     async () => decode(await render(page, 600, true), 'bw'), // blur + b/w joins speckled dots
   ];
-  let codeMatches: Match[] = [], fallback: Match[] = [], links = false;
+  let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '';
   for (const pass of passes) {
-    const codes = await pass();
+    const codes = (await pass()).filter((c) => !DOQFY.test(c.text));
     links ||= codes.some((c) => /^https?:\/\//i.test(c.text));
     const found = findMatches(await codesToGathered(codes));
-    if (found.some((m) => m.from !== 'Code 128')) { codeMatches = found.filter((m) => m.from !== 'Code 128'); break; }
+    const egras = codes.find((c) => EGRAS.test(c.text))?.text;
+    if (!found.some(strong) && egras && portal && !portalNote) {
+      // Haryana: the QR only links to the e-GRAS portal, which returns the stamp's soft copy. Read that instead.
+      try { found.push(...findMatches([{ text: await portal(egras), from: 'e-GRAS portal' }])); portalNote = 'Read from the e-GRAS portal soft copy'; }
+      catch (e) { portalNote = `e-GRAS portal could not be read: ${(e as Error).message}`; }
+    }
+    if (found.some(strong)) { codeMatches = found.filter(strong); break; }
     if (!fallback.length) fallback = found;
     if (trusted) break; // trusted text: one cheap pass to fill in fields, never the slow ones
   }
@@ -130,9 +147,21 @@ export async function readPage(page: PDFPageProxy, decode: Decode): Promise<Page
   if (code) {
     const ocrNo = textMatches.find((m) => m.number !== code.number);
     const partial = code.from === 'Code 128' ? 'Only the certificate number (barcode); other fields missing' : '';
-    return result(code, partial ? 'Check' : 'Renamed', [partial, ocrNo ? `OCR text said ${ocrNo.number}; code used` : ''].filter(Boolean).join('. '));
+    const via = code.from === 'e-GRAS portal' ? portalNote : '';
+    return result(code, partial ? 'Check' : 'Renamed', [partial, via, ocrNo ? `OCR text said ${ocrNo.number}; code used` : ''].filter(Boolean).join('. '));
   }
   if (textMatches.length === 1) return result(textMatches[0], 'Check', 'Read from the scan app\'s OCR text only; check against the paper');
-  return { ...EMPTY, note: links ? 'QR holds only a web link (e.g. Haryana / MP SAMPADA); no number inside' : '' };
+  return { ...EMPTY, note: portalNote || (links ? 'QR holds only a web link (e.g. MP SAMPADA); no number inside' : '') };
 }
 
+
+/** Every page's text of a PDF given as bytes (the e-GRAS soft copy). */
+export async function pdfText(data: Uint8Array): Promise<string> {
+  const task = getDocument({ data });
+  try {
+    const pdf = await task.promise, out: string[] = [];
+    for (let p = 1; p <= pdf.numPages; p++)
+      out.push((await (await pdf.getPage(p)).getTextContent()).items.map((i) => ('str' in i ? i.str + (i.hasEOL ? '\n' : ' ') : '')).join(''));
+    return out.join('\n');
+  } finally { await task.destroy(); }
+}

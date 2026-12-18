@@ -1,8 +1,8 @@
 // THE pattern table: one row per stamp-issuing system. No per-state code.
 // A new SHCIL state needs nothing; a new issuing system is one new row.
 
-export type NumberType = 'Certificate No.' | 'Receipt No.';
-export type Source = 'Text' | 'OCR text' | 'QR' | 'Code 128' | 'Code 39';
+export type NumberType = 'Certificate No.' | 'Receipt No.' | 'e-Franking No.';
+export type Source = 'Text' | 'OCR text' | 'QR' | 'Data Matrix' | 'Code 128' | 'Code 39' | 'e-GRAS portal';
 
 /** One piece of text found on a page. `fields` is set when a SHCIL QR was already unwrapped. */
 export interface Gathered { text: string; from: Source; fields?: Record<string, string> }
@@ -17,13 +17,15 @@ const label = (text: string, name: string, value = '([^\\n]+)') =>
 export const SYSTEMS: System[] = [
   {
     name: 'SHCIL e-Stamp', numberType: 'Certificate No.',
-    find: ({ text, fields }) => {
+    find: ({ text, from, fields }) => {
       if (fields) {
         const n = fields['certificate_no'] ?? '';
         const m = /^IN-([A-Z]{2})\d{14}[A-Z]$/.exec(n);
         return m ? [{ number: n, state: m[1], fields: { ...fields, stamp_duty: firstNumber(fields['stamp_duty']) } }] : [];
       }
-      return [...text.matchAll(SHCIL_NO)].map((m) => ({ number: m[0], state: m[1], fields: {} }));
+      // Scanner OCR splits long digit runs ("IN-TN72236741 1 76200Y"); a real text layer is taken as it is.
+      const t = from === 'OCR text' ? text.replace(/IN-[A-Z]{2}[\d ]{14,24}[A-Z]/g, (n) => n.replace(/ /g, '')) : text;
+      return [...t.matchAll(SHCIL_NO)].map((m) => ({ number: m[0], state: m[1], fields: {} }));
     },
   },
   {
@@ -66,6 +68,19 @@ export const SYSTEMS: System[] = [
       if (!n || !hasLetter(n) || !/GRN No/.test(text)) return [];
       return [{ number: n, state: 'HR', fields: {
         grn: label(text, 'GRN No\\.', '(\\d+)'), issued: label(text, 'Date', '([\\d/]+)'), stamp_duty: label(text, 'Paid', '₹\\s*(\\d+)') } }];
+    },
+  },
+  {
+    // Data Matrix on the pink franking imprint: MONddyy hhmmss amount(7) ??? machine(7) id(13) counter(8), then binary.
+    // The number is printed under the amount as machine + id + "-" + counter. Telangana uses it alone; Bihar stamp paper
+    // carries it next to the e-Stamp QR (page-reader then keeps the e-Stamp number). The imprint does not say the state.
+    name: 'e-Franking', numberType: 'e-Franking No.',
+    find: ({ text, from }) => {
+      const m = from === 'Data Matrix' && /^([A-Z]{3})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{7})[A-Z0-9]{3}(\d{7})(\d{13})(\d{8})/.exec(text);
+      if (!m) return [];
+      const [, mon, dd, yy, hh, mi, ss, amount, machine, id, counter] = m;
+      return [{ number: `${machine}${id}-${counter}`, state: '', fields: {
+        issued: `${dd}-${mon[0]}${mon.slice(1).toLowerCase()}-20${yy} ${hh}:${mi}:${ss}`, stamp_duty: String(Number(amount)), franking_machine: machine } }];
     },
   },
 ];

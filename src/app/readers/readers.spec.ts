@@ -92,4 +92,23 @@ describe('findMatches', () => {
   it('a link-only QR (Haryana, MP SAMPADA) matches nothing', () => {
     expect(findMatches([{ text: 'http://egrashry.nic.in/webpages/reports/stamp_rpt.aspx?x=1', from: 'QR' }])).toEqual([]);
   });
+
+  it('code 06 is the purchaser, not a raw code', async () => {
+    const f = await unwrapShcil(await shcilQr('19:doc.securecode.data', 'CERTID:IN-AN00000000000000Y\n06:SOME BUYER\n28:100\n'));
+    expect(f['purchased_by']).toBe('SOME BUYER');
+    expect(f['code_06']).toBeUndefined();
+  });
+
+  it('OCR text with stray spaces inside a certificate number still matches', () => {
+    const [m] = findMatches([{ text: 'Certificate No. : IN-TN00000000 1 00000Y\nIssued', from: 'OCR text' }]);
+    expect(m.number).toBe('IN-TN00000000100000Y');
+    expect(findMatches([{ text: 'IN-TN00000000 1 00000Y', from: 'Text' }])).toEqual([]); // a real text layer is not "repaired"
+  });
+
+  it('e-franking Data Matrix (Telangana, also on Bihar stamp paper): number = machine + 13 digits + counter; no state', () => {
+    const [m] = findMatches([{ text: 'JAN02261015000000500P1P1234567000000000000100000042      Agreement\u0001\u00ff', from: 'Data Matrix' }]);
+    expect([m.system, m.number, m.numberType, m.state]).toEqual(['e-Franking', '12345670000000000001-00000042', 'e-Franking No.', '']);
+    expect([m.fields['issued'], m.fields['stamp_duty'], m.fields['franking_machine']]).toEqual(['02-Jan-2026 10:15:00', '500', '1234567']);
+    expect(findMatches([{ text: 'JAN02261015000000500P1P1234567000000000000100000042', from: 'QR' }])).toEqual([]);
+  });
 });

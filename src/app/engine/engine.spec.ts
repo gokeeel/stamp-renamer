@@ -1,14 +1,27 @@
-import { otsuThreshold, rgba, upscale2x } from './image';
+import { darkestChannel, otsuThreshold, rgba, upscale } from './image';
 import { editNumber, finalise, StampRow } from './batch';
 
 describe('image clean-up', () => {
-  it('upscale2x matches OpenCV INTER_CUBIC (what the Python version used)', () => {
+  it('upscale x2 matches OpenCV INTER_CUBIC (what the Python version used)', () => {
     const g = new Uint8ClampedArray([10, 200, 30, 90, 250, 0, 128, 64, 5, 77, 180, 220]);
     const cv = [[0, 45, 189, 198, 66, 15, 69, 100], [65, 94, 145, 136, 73, 46, 69, 82], [241, 177, 72, 34, 84, 96, 66, 48],
       [243, 164, 31, 10, 113, 154, 114, 91], [71, 61, 44, 77, 143, 187, 185, 185], [0, 0, 51, 117, 161, 208, 228, 242]].flat();
-    const out = upscale2x(g, 4, 3);
+    const out = upscale(g, 4, 3, 2);
     expect(out.length).toBe(cv.length);
     out.forEach((v, i) => expect(Math.abs(v - cv[i])).toBeLessThanOrEqual(1));
+  });
+  it('upscale x2.5 matches OpenCV INTER_CUBIC too (10 x 8 output)', () => {
+    const g = new Uint8ClampedArray([10, 200, 30, 90, 250, 0, 128, 64, 5, 77, 180, 220]);
+    const cv = [0, 4, 122, 215, 188, 79, 13, 37, 85, 101, 15, 45, 121, 179, 157, 80, 33, 49, 82, 92, 160, 148, 125, 99, 81, 78, 72, 67, 63, 61,
+      255, 225, 119, 24, 18, 83, 118, 97, 62, 50, 231, 190, 89, 7, 22, 106, 159, 143, 110, 99, 89, 81, 54, 42, 76, 133, 178, 184, 176, 176,
+      0, 0, 26, 68, 118, 154, 193, 216, 226, 235, 0, 0, 24, 70, 121, 156, 195, 219, 231, 240];
+    const out = upscale(g, 4, 3, 2.5);
+    expect(out.length).toBe(cv.length);
+    out.forEach((v, i) => expect(Math.abs(v - cv[i])).toBeLessThanOrEqual(1));
+  });
+  it('darkestChannel makes pink ink darker than plain grey does', () => {
+    const pink = { width: 1, height: 1, data: new Uint8ClampedArray([240, 150, 180, 255]) } as ImageData;
+    expect(darkestChannel(pink)[0]).toBe(150); // plain grey would be 180: too close to white paper
   });
   it('otsuThreshold splits a two-tone image between the tones', () => {
     const g = new Uint8ClampedArray(100).map((_, i) => (i < 50 ? 20 : 220));

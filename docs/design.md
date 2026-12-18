@@ -30,7 +30,10 @@ stamp's number, the duplicates flagged, and a ZIP of the files renamed by number
 - Renaming files on the PC. Browsers can't; the ZIP carries the renamed copies.
 
 **Anti-goals: the build fails if any of these happen, even if it "works"**
-- A stamp's bytes leave the browser.
+- A stamp's bytes leave the browser. (One exception, by request: a Haryana stamp's QR holds only an e-GRAS link.
+  The page sends that link, never the scan, to `api/egras.ts`, which fetches the official soft copy from
+  egrashry.nic.in and passes the PDF back unchanged. It accepts only e-GRAS stamp-report links, checks every
+  redirect, fetches one at a time with a pause, and stores and logs nothing.)
 - A wrong number ends up in a file name without being flagged.
 - The original files get changed.
 
@@ -170,6 +173,8 @@ Every page goes through the same three steps:
 - **Memory:** one page is rendered at a time and released after reading. The ZIP is built only when
   the user clicks Export.
 - **Leaving the page** while processing runs triggers a "Leave site?" warning.
+- **DOQFY's own QR** (a `doqfy.in` link that repeats the number) is ignored; the issuer's code is the source.
+- **e-Franking Data Matrix** names a page only when no e-Stamp code is on it (Bihar paper carries both).
 - **Speed:** about the same as the Python version, roughly 0.2–1 s per scanned page and near-instant for
   text-layer pages. Measured on the samples during testing.
 

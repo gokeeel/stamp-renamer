@@ -1,24 +1,17 @@
-import { editNumber, StampRow } from '../engine/batch';
-
-export interface Column {
-  header: string;
-  value: (r: StampRow) => string | number;
-  /** Present on columns a person may correct in Sheet view; the rest are worked out from the number. */
-  edit?: (r: StampRow, v: string) => StampRow;
-}
+import { StampRow } from '../engine/batch';
 
 /** Fixed columns first, then every field any stamp carried ("Excel must contain every data possible"). */
-export function columns(rows: StampRow[]): Column[] {
-  const fixed: Column[] = [
+export function columns(rows: StampRow[]): { header: string; value: (r: StampRow) => string | number }[] {
+  const fixed: { header: string; value: (r: StampRow) => string | number }[] = [
     { header: 'Original file', value: (r) => r.path }, { header: 'Page', value: (r) => r.page },
     { header: 'Pages in file', value: (r) => r.pages }, { header: 'New file name', value: (r) => r.newName },
-    { header: 'Status', value: (r) => r.status }, { header: 'Number', value: (r) => r.number, edit: editNumber },
+    { header: 'Status', value: (r) => r.status }, { header: 'Number', value: (r) => r.number },
     { header: 'Number type', value: (r) => r.numberType }, { header: 'System', value: (r) => r.system },
     { header: 'State', value: (r) => r.state }, { header: 'Read from', value: (r) => r.readFrom },
-    { header: 'Note', value: (r) => r.note, edit: (r, note) => ({ ...r, note }) },
+    { header: 'Note', value: (r) => r.note },
   ];
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r.fields)))].filter((k) => k !== 'format').sort();
-  return [...fixed, ...keys.map((k): Column => ({ header: k, value: (r) => r.fields[k] ?? '', edit: (r, v) => ({ ...r, fields: { ...r.fields, [k]: v } }) }))];
+  return [...fixed, ...keys.map((k) => ({ header: k, value: (r: StampRow) => r.fields[k] ?? '' }))];
 }
 
 /** Text from a document must never run as a spreadsheet formula. */

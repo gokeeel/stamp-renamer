@@ -1,4 +1,4 @@
-// Clean-up for poor scans: greyscale, 2x bicubic, Otsu black/white (any blur is done by the canvas).
+// Clean-up for poor scans: greyscale, bicubic upscale, darkest channel, blur, Otsu black/white.
 
 export function toGrey(img: ImageData): Uint8ClampedArray {
   const d = img.data, g = new Uint8ClampedArray(img.width * img.height);
@@ -24,8 +24,9 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
   return best;
 }
 
-/** 'up2' = 2x bicubic, read as grey, then (if no QR yet) as Otsu black/white: one upscale serves both. */
-export type Cleanup = 'none' | 'bw' | 'up2';
+/** 'up2' = 2x bicubic, read as grey, then (if no 2D code yet) as Otsu black/white; small scans also get 2.5x.
+ *  'ink' = darkest channel (coloured imprints), then blurred Otsu black/white. */
+export type Cleanup = 'none' | 'bw' | 'up2' | 'ink';
 
 /** A grey image as RGBA ImageData; with a threshold, pure black/white. */
 export function rgba(g: Uint8ClampedArray, width: number, height: number, threshold = -1): ImageData {
@@ -38,29 +39,46 @@ export function rgba(g: Uint8ClampedArray, width: number, height: number, thresh
   return { width, height, data: out, colorSpace: 'srgb' } as ImageData;
 }
 
-/** 2x bicubic upscale of a grey image, the same as OpenCV's INTER_CUBIC (a = -0.75), which the Python
- *  version used. The browser's own canvas scaling blurs differently and lost QR codes Python read. */
-export function upscale2x(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
-  // At exactly 2x every output pixel sits 0.25 or 0.75 between source pixels, so two weight sets suffice.
+/** Bicubic upscale of a grey image, the same as OpenCV's INTER_CUBIC (a = -0.75), which the Python version
+ *  used. The browser's own canvas scaling blurs differently and lost QR codes Python read. */
+export function upscale(g: Uint8ClampedArray, w: number, h: number, scale: number): Uint8ClampedArray {
+  const W = Math.round(w * scale), H = Math.round(h * scale);
   const k = (x: number) => (x = Math.abs(x), x <= 1 ? 1.25 * x ** 3 - 2.25 * x ** 2 + 1 : -0.75 * (x ** 3 - 5 * x ** 2 + 8 * x - 4));
-  const wts = (t: number) => [k(1 + t), k(t), k(1 - t), k(2 - t)];
-  const W = [wts(0.75), wts(0.25)]; // even output: floor = k - 1, t = 0.75; odd: floor = k, t = 0.25
-  const clamp = (v: number, n: number) => (v < 0 ? 0 : v >= n ? n - 1 : v);
-  const tap = (o: number) => (o >> 1) - 1 + (o & 1); // source index of the first of 4 taps, minus 1
-  const rows = new Float32Array(w * 2 * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w * 2; x++) {
-    const f = tap(x), c = W[x & 1]; let s = 0;
-    for (let i = 0; i < 4; i++) s += c[i] * g[y * w + clamp(f + i - 1, w)];
-    rows[y * w * 2 + x] = s;
+  // Per output position along one axis: the 4 source taps (clamped at the edges) and their weights.
+  const axis = (out: number, n: number) => Array.from({ length: out }, (_, o) => {
+    const f = (o + 0.5) / scale - 0.5, s0 = Math.floor(f), t = f - s0;
+    return { i: [-1, 0, 1, 2].map((d) => Math.min(n - 1, Math.max(0, s0 + d))), c: [k(1 + t), k(t), k(1 - t), k(2 - t)] };
+  });
+  const ax = axis(W, w), ay = axis(H, h);
+  const rows = new Float32Array(W * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) {
+    const { i, c } = ax[x], r = y * w;
+    rows[y * W + x] = c[0] * g[r + i[0]] + c[1] * g[r + i[1]] + c[2] * g[r + i[2]] + c[3] * g[r + i[3]];
   }
-  const out = new Uint8ClampedArray(w * 2 * h * 2);
-  for (let y = 0; y < h * 2; y++) {
-    const f = tap(y), c = W[y & 1];
-    for (let x = 0; x < w * 2; x++) {
-      let s = 0;
-      for (let i = 0; i < 4; i++) s += c[i] * rows[clamp(f + i - 1, h) * w * 2 + x];
-      out[y * w * 2 + x] = Math.round(s); // Uint8ClampedArray saturates to 0..255
-    }
+  const out = new Uint8ClampedArray(W * H);
+  for (let y = 0; y < H; y++) {
+    const { i, c } = ay[y];
+    for (let x = 0; x < W; x++)
+      out[y * W + x] = Math.round(c[0] * rows[i[0] * W + x] + c[1] * rows[i[1] * W + x] + c[2] * rows[i[2] * W + x] + c[3] * rows[i[3] * W + x]);
   }
+  return out;
+}
+
+/** The darkest of R, G, B per pixel. Coloured ink (the pink e-franking imprint) turns dark; white paper stays white. */
+export function darkestChannel(img: ImageData): Uint8ClampedArray {
+  const d = img.data, g = new Uint8ClampedArray(img.width * img.height);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = Math.min(d[i], d[i + 1], d[i + 2]);
+  return g;
+}
+
+/** 3x3 Gaussian (1-2-1) blur: joins speckled dots before black/white. */
+export function blur3(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
+  const t = new Uint16Array(g.length), out = new Uint8ClampedArray(g.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const r = y * w;
+    t[r + x] = g[r + Math.max(0, x - 1)] + 2 * g[r + x] + g[r + Math.min(w - 1, x + 1)];
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+    out[y * w + x] = (t[Math.max(0, y - 1) * w + x] + 2 * t[y * w + x] + t[Math.min(h - 1, y + 1) * w + x] + 8) >> 4;
   return out;
 }

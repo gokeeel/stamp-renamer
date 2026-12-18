@@ -1,14 +1,14 @@
 import { Injectable, signal } from '@angular/core';
 import { getDocument, GlobalWorkerOptions, PDFDocumentProxy } from 'pdfjs-dist';
 import { finalise, StampRow } from './batch';
-import { Decode, readPage, render } from './page-reader';
+import { Decode, pdfText, Portal, readPage, render } from './page-reader';
 import type { DecodeReply } from './barcode.worker';
 
 GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
 
 export interface InputFile { file: File; path: string }
 /** fileNo = files opened so far; done / pages = pages finished / pages found so far. */
-export interface Progress { running: boolean; file: string; fileNo: number; files: number; done: number; pages: number; startedAt: number }
+export interface Progress { running: boolean; file: string; fileNo: number; files: number; done: number; pages: number; startedAt: number; finishedAt: number; cancelled: boolean }
 
 /** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
 interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string }
@@ -19,9 +19,22 @@ const LANES = Math.min(4, Math.max(2, Math.floor((globalThis.navigator?.hardware
 @Injectable({ providedIn: 'root' })
 export class EngineService {
   readonly rows = signal<StampRow[]>([]);
-  readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0 });
+  readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0, finishedAt: 0, cancelled: false });
+  private cancelled = false;
   /** Original files by path, for the ZIP and the page preview. Never leaves the browser. */
   readonly files = new Map<string, File>();
+
+  /** e-GRAS soft copies through our relay, one at a time with a pause: a batch must not flood the government site. */
+  private portalChain: Promise<unknown> = Promise.resolve();
+  private portal: Portal = (link) => {
+    const job = this.portalChain.then(async () => {
+      const r = await fetch(`/api/egras?u=${encodeURIComponent(link)}`);
+      if (!r.ok) throw new Error((await r.text()) || `relay answered ${r.status}`);
+      return pdfText(new Uint8Array(await r.arrayBuffer()));
+    });
+    this.portalChain = job.catch(() => {}).then(() => new Promise((ok) => setTimeout(ok, 500)));
+    return job;
+  };
 
   /** One barcode worker per lane, so pages are decoded in parallel. */
   private decoders: Decode[] = [];
@@ -40,22 +53,32 @@ export class EngineService {
 
   clear(): void { this.rows.set([]); this.files.clear(); }
 
+  /** Drop a row (a page) from the results and every export, then re-run the batch rules: its duplicate twin is freed. */
+  remove(id: number): void {
+    this.rows.update((rows) => finalise(rows.filter((r) => r.id !== id)));
+  }
+
   /** Apply a person's correction to one row, then re-run the batch rules (duplicates, names). */
   edit(id: number, change: (r: StampRow) => StampRow): void {
     this.rows.update((rows) => finalise(rows.map((r) => (r.id === id ? change(r) : r))));
   }
 
   async run(inputs: InputFile[]): Promise<void> {
-    this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: 0, pages: 0, startedAt: Date.now() });
+    this.cancelled = false;
+    this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: 0, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
     while (this.decoders.length < LANES) this.decoders.push(this.newDecoder());
     const jobs = this.jobs(inputs); // an async generator queues concurrent next() calls, so lanes share it safely
     try { await Promise.all(this.decoders.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); })); }
-    finally { this.progress.update((s) => ({ ...s, running: false })); }
+    finally { this.progress.update((s) => ({ ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled })); }
   }
+
+  /** Stop after the pages being read right now; rows already read stay. */
+  cancel(): void { this.cancelled = true; }
 
   /** Pages in file order. A PDF stays open until its last page is read, then it is freed. */
   private async *jobs(inputs: InputFile[]): AsyncGenerator<Job> {
     for (const [k, { file, path }] of inputs.entries()) {
+      if (this.cancelled) return;
       this.files.set(path, file);
       this.progress.update((s) => ({ ...s, file: path, fileNo: k + 1 }));
       const base = { file: file.name, path, page: 0, pages: 0 }, seq = (k + 1) * 100_000; // ponytail: < 100,000 pages per PDF
@@ -71,15 +94,19 @@ export class EngineService {
       this.progress.update((s) => ({ ...s, pages: s.pages + n }));
       let left = n;
       const release = () => { if (--left === 0) void task!.destroy(); }; // frees the worker's copy of the PDF
-      for (let p = 1; p <= n; p++) yield { seq: seq + p, base: { ...base, page: p, pages: n }, pdf, release };
+      for (let p = 1; p <= n; p++) {
+        if (this.cancelled) { left -= n - p + 1; if (!left) void task!.destroy(); return; } // free the PDF; nobody reads the rest
+        yield { seq: seq + p, base: { ...base, page: p, pages: n }, pdf, release };
+      }
     }
   }
 
   private async process({ seq, base, pdf, release, error }: Job, decode: Decode): Promise<void> {
+    if (this.cancelled) return release?.(); // handed out just before Cancel: not read
     if (error || !pdf) return this.add(seq, { ...base, status: 'Error', note: error ?? '' });
     try {
       const page = await pdf.getPage(base.page);
-      try { this.add(seq, { ...base, ...(await readPage(page, decode)) }); } finally { page.cleanup(); }
+      try { this.add(seq, { ...base, ...(await readPage(page, decode, this.portal)) }); } finally { page.cleanup(); }
     } catch (e) {
       this.add(seq, { ...base, status: 'Error', note: `Page could not be read: ${e}` });
     } finally {

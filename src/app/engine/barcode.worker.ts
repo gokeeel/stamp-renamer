@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 // Decodes barcodes off the main thread so the page stays responsive. Same engine as the Python version (zxing-cpp).
-import { otsuThreshold, rgba, toGrey, upscale2x, type Cleanup } from './image';
+import { blur3, darkestChannel, otsuThreshold, rgba, toGrey, upscale, type Cleanup } from './image';
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
 
 prepareZXingModule({
@@ -13,15 +13,32 @@ export interface DecodeReply { id: number; codes: { text: string; format: string
 // In the browser the reader needs a real ImageData; a plain {data, width, height} object reads as nothing.
 const read = async ({ data, width, height }: ImageData) =>
   (await readBarcodes(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height),
-    { formats: ['QRCode', 'Code128', 'Code39'], tryHarder: true, maxNumberOfSymbols: 8 })).map((c) => ({ text: c.text, format: c.format }));
+    { formats: ['QRCode', 'DataMatrix', 'Code128', 'Code39'], tryHarder: true, maxNumberOfSymbols: 8 })).map((c) => ({ text: c.text, format: c.format }));
 
-async function decode({ image, cleanup }: DecodeRequest) {
-  if (cleanup === 'none') return read(image);
-  let g = toGrey(image), w = image.width, h = image.height;
-  if (cleanup === 'bw') return read(rgba(g, w, h, otsuThreshold(g)));
-  g = upscale2x(g, w, h); w *= 2; h *= 2;
+type Code = { text: string; format: string };
+const found2d = (codes: Code[]) => codes.some((c) => c.format !== 'Code128'); // a Code 128 alone never ends the search
+
+/** Grey, then black/white, of the same picture: the second read only if the first found no 2D code. */
+async function greyThenBw(g: Uint8ClampedArray, w: number, h: number): Promise<Code[]> {
   const grey = await read(rgba(g, w, h));
-  return grey.some((c) => c.format !== 'Code128') ? grey : [...grey, ...await read(rgba(g, w, h, otsuThreshold(g)))];
+  return found2d(grey) ? grey : [...grey, ...await read(rgba(g, w, h, otsuThreshold(g)))];
+}
+
+async function decode({ image, cleanup }: DecodeRequest): Promise<Code[]> {
+  const { width: w, height: h } = image;
+  if (cleanup === 'none') return read(image);
+  if (cleanup === 'ink') {
+    const g = darkestChannel(image), plain = await read(rgba(g, w, h));
+    if (found2d(plain)) return plain;
+    const b = blur3(g, w, h);
+    return [...plain, ...await read(rgba(b, w, h, otsuThreshold(b)))];
+  }
+  const g = toGrey(image);
+  if (cleanup === 'bw') return read(rgba(g, w, h, otsuThreshold(g)));
+  const x2 = await greyThenBw(upscale(g, w, h, 2), w * 2, h * 2);
+  // ponytail: 2.5x only for small scans (<= ~250 dpi); a bigger one would need ~200 MB per page. TN e-Stamps needed it.
+  if (found2d(x2) || Math.max(w, h) > 3000) return x2;
+  return [...x2, ...await greyThenBw(upscale(g, w, h, 2.5), Math.round(w * 2.5), Math.round(h * 2.5))];
 }
 
 addEventListener('message', async ({ data }: MessageEvent<DecodeRequest>) => {

@@ -7,7 +7,7 @@ const DATA_BLOCK = /(doc\.securecode\.data|ods\.data)s?(\d+):/;
 const LINE = /^(\d+|CERTID):(.*)$/gm;
 // ponytail: code 27 seen once (PB, duty split over two certificates); meaning guessed, confirm with SHCIL/ops
 const CODES: Record<string, string> = {
-  CERTID: 'certificate_no', '03': 'certificate_no', '103': 'certificate_no', '04': 'issued',
+  CERTID: 'certificate_no', '03': 'certificate_no', '103': 'certificate_no', '04': 'issued', '06': 'purchased_by',
   '11': 'first_party', '18': 'second_party', '24': 'duty_paid_by', '28': 'stamp_duty', '27': 'linked_certificate',
 };
 const LABELS: Record<string, string> = {
