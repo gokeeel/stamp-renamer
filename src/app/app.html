@@ -32,8 +32,7 @@
     @if (progress().running) {
       <div class="mt-3">
         <div class="d-flex justify-content-between small mb-1">
-          <span class="text-truncate">File {{ progress().fileNo }} of {{ progress().files }} · {{ progress().file }}
-            @if (progress().pages) { · page {{ progress().page }} / {{ progress().pages }} }</span>
+          <span class="text-truncate">{{ progress().done }} of {{ progress().pages }} pages read · file {{ progress().fileNo }} of {{ progress().files }} · {{ progress().file }}</span>
           <span class="text-muted">{{ elapsed() }} elapsed</span>
         </div>
         <div class="progress" role="progressbar" [attr.aria-valuenow]="percent()" aria-valuemin="0" aria-valuemax="100">

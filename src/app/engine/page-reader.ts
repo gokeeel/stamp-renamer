@@ -14,7 +14,8 @@ const FORMAT_SOURCE: Record<string, Source> = { QRCode: 'QR', Code128: 'Code 128
 export async function render(page: PDFPageProxy, dpi: number, blur = false): Promise<ImageData> {
   const viewport = page.getViewport({ scale: dpi / 72 });
   const canvas = Object.assign(document.createElement('canvas'), { width: Math.floor(viewport.width), height: Math.floor(viewport.height) });
-  await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport }).promise;
+  // 'print' draws in one go; 'display' draws a slice per animation frame, which browsers pause in hidden tabs (the batch stalls).
+  await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport, intent: 'print' }).promise;
   return pixels(canvas, canvas.width, canvas.height, blur);
 }
 
@@ -89,12 +90,15 @@ const EMPTY: PageResult = { number: '', numberType: '', system: '', state: '', r
 
 /** One page -> its stamp number. Text layer first; codes when there is no trusted text or fields are missing. */
 export async function readPage(page: PDFPageProxy, decode: Decode): Promise<PageResult> {
-  const ops = await page.getOperatorList();
+  const ops = await page.getOperatorList({ intent: 'print' }); // same intent as render(): pdf.js parses the page once
   const { text, ocr } = await pageText(page, ops);
   const textMatches = text ? findMatches([{ text, from: ocr ? 'OCR text' : 'Text' }]) : [];
   if (!ocr && textMatches.length > 1) return { ...EMPTY, status: 'Check', note: `${textMatches.length} stamp numbers on one page` };
   const trusted = !ocr && textMatches.length === 1 ? textMatches[0] : null;
   if (trusted?.fields['stamp_duty']) return result(trusted, 'Renamed'); // complete from text: no rendering needed
+
+  // Before any render(): once a 'print' render finishes, pdf.js frees the page's images and would never hand them over.
+  const scans = await embeddedImages(page, ops);
 
   // Cheapest first, the same order as the Python version; each pass rescued at least one real scan.
   // The embedded pass reads the scan's own pixels (2x bicubic, read as grey and Otsu black/white): pdf.js's page rendering
@@ -102,7 +106,7 @@ export async function readPage(page: PDFPageProxy, decode: Decode): Promise<Page
   const passes: (() => Promise<{ text: string; format: string }[]>)[] = [
     async () => decode(await render(page, 300), 'none'),
     // Up to 300 dpi (4300 px covers legal-size stamp paper) the scan is enlarged 2x; a 600 dpi scan is big enough as it is.
-    async () => (await Promise.all((await embeddedImages(page, ops)).map((i) => decode(i, Math.max(i.width, i.height) <= 4300 ? 'up2' : 'none')))).flat(),
+    async () => (await Promise.all(scans.map((i) => decode(i, Math.max(i.width, i.height) <= 4300 ? 'up2' : 'none')))).flat(),
     async () => decode(await render(page, 600), 'none'),
     async () => decode(await render(page, 600, true), 'bw'), // blur + b/w joins speckled dots
   ];

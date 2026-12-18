@@ -64,7 +64,8 @@ portal version/                      Angular 22, standalone components, signals
 │  ├─ engine/
 │  │   page-reader.ts    one page -> text-layer readers -> barcode passes -> StampRow
 │  │   image.ts          greyscale, 2x bicubic, Otsu black/white on ImageData
-│  │   engine.worker.ts  Web Worker: runs files page by page, posts progress + rows
+│  │   engine.service.ts reads 2-4 pages at once (one lane per CPU pair), rows kept in file order
+│  │   barcode.worker.ts one Web Worker per lane: zxing + image cleanup off the main thread
 │  ├─ export/
 │  │   csv.ts  xlsx.ts  zip.ts (splits pages with pdf-lib, names <number>.pdf)
 │  ├─ ui/

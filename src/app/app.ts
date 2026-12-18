@@ -43,7 +43,7 @@ export class App {
   });
   protected readonly percent = computed(() => {
     const p = this.progress();
-    return p.files ? Math.round(((p.fileNo - 1 + (p.pages ? p.page / p.pages : 0)) / p.files) * 100) : 0;
+    return p.files && p.pages ? Math.round((p.done / p.pages) * (p.fileNo / p.files) * 100) : 0; // share of pages found so far x share of files opened
   });
 
   constructor() { setInterval(() => this.progress().running && this.now.set(Date.now()), 1000); }

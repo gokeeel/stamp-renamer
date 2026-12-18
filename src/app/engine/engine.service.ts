@@ -7,32 +7,35 @@ import type { DecodeReply } from './barcode.worker';
 GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
 
 export interface InputFile { file: File; path: string }
-export interface Progress { running: boolean; file: string; fileNo: number; files: number; page: number; pages: number; startedAt: number }
+/** fileNo = files opened so far; done / pages = pages finished / pages found so far. */
+export interface Progress { running: boolean; file: string; fileNo: number; files: number; done: number; pages: number; startedAt: number }
+
+/** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
+interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string }
+
+// ponytail: 2-4 lanes; each holds a 600 dpi page (~140 MB) while it works, so more lanes trade memory for little speed.
+const LANES = Math.min(4, Math.max(2, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 4) / 2)));
 
 @Injectable({ providedIn: 'root' })
 export class EngineService {
   readonly rows = signal<StampRow[]>([]);
-  readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, page: 0, pages: 0, startedAt: 0 });
+  readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0 });
   /** Original files by path, for the ZIP and the page preview. Never leaves the browser. */
   readonly files = new Map<string, File>();
 
-  private worker?: Worker;
-  private pending = new Map<number, (r: DecodeReply) => void>();
-  private nextId = 0;
+  /** One barcode worker per lane, so pages are decoded in parallel. */
+  private decoders: Decode[] = [];
 
-  private decode: Decode = (image, cleanup) => {
-    this.worker ??= this.startWorker();
-    const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, (r) => (r.error ? reject(new Error(`Barcode reader failed: ${r.error}`)) : resolve(r.codes)));
-      this.worker!.postMessage({ id, image, cleanup }, [image.data.buffer]);
+  private newDecoder(): Decode {
+    const worker = new Worker(new URL('./barcode.worker', import.meta.url), { type: 'module' });
+    const pending = new Map<number, (r: DecodeReply) => void>();
+    let nextId = 0;
+    worker.onmessage = ({ data }: MessageEvent<DecodeReply>) => { pending.get(data.id)?.(data); pending.delete(data.id); };
+    return (image, cleanup) => new Promise((resolve, reject) => {
+      const id = ++nextId;
+      pending.set(id, (r) => (r.error ? reject(new Error(`Barcode reader failed: ${r.error}`)) : resolve(r.codes)));
+      worker.postMessage({ id, image, cleanup }, [image.data.buffer]);
     });
-  };
-
-  private startWorker(): Worker {
-    const w = new Worker(new URL('./barcode.worker', import.meta.url), { type: 'module' });
-    w.onmessage = ({ data }: MessageEvent<DecodeReply>) => { this.pending.get(data.id)?.(data); this.pending.delete(data.id); };
-    return w;
   }
 
   clear(): void { this.rows.set([]); this.files.clear(); }
@@ -43,31 +46,46 @@ export class EngineService {
   }
 
   async run(inputs: InputFile[]): Promise<void> {
-    const startedAt = Date.now();
+    this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: 0, pages: 0, startedAt: Date.now() });
+    while (this.decoders.length < LANES) this.decoders.push(this.newDecoder());
+    const jobs = this.jobs(inputs); // an async generator queues concurrent next() calls, so lanes share it safely
+    try { await Promise.all(this.decoders.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); })); }
+    finally { this.progress.update((s) => ({ ...s, running: false })); }
+  }
+
+  /** Pages in file order. A PDF stays open until its last page is read, then it is freed. */
+  private async *jobs(inputs: InputFile[]): AsyncGenerator<Job> {
     for (const [k, { file, path }] of inputs.entries()) {
       this.files.set(path, file);
-      const base = { file: file.name, path, page: 0, pages: 0 };
-      this.progress.set({ running: true, file: path, fileNo: k + 1, files: inputs.length, page: 0, pages: 0, startedAt });
-      if (!/\.pdf$/i.test(file.name)) { this.add({ ...base, status: 'Error', note: 'Not a PDF' }); continue; }
-      let pdf: PDFDocumentProxy | undefined;
-      const task = getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
-      try {
-        pdf = await task.promise;
-        for (let p = 1; p <= pdf.numPages; p++) {
-          this.progress.update((s) => ({ ...s, page: p, pages: pdf!.numPages }));
-          const page = await pdf.getPage(p);
-          try { this.add({ ...base, page: p, pages: pdf.numPages, ...(await readPage(page, this.decode)) }); }
-          catch (e) { this.add({ ...base, page: p, pages: pdf.numPages, status: 'Error', note: `Page could not be read: ${e}` }); }
-          finally { page.cleanup(); }
-        }
-      } catch (e) {
-        const why = (e as Error)?.name === 'PasswordException' ? 'Password-protected PDF' : `PDF could not be opened: ${(e as Error)?.message ?? e}`;
-        this.add({ ...base, status: 'Error', note: why });
-      } finally {
-        await task.destroy(); // frees the worker's copy of the PDF
+      this.progress.update((s) => ({ ...s, file: path, fileNo: k + 1 }));
+      const base = { file: file.name, path, page: 0, pages: 0 }, seq = (k + 1) * 100_000; // ponytail: < 100,000 pages per PDF
+      if (!/\.pdf$/i.test(file.name)) { yield { seq, base, error: 'Not a PDF' }; continue; }
+      let task: ReturnType<typeof getDocument> | undefined, pdf: PDFDocumentProxy;
+      try { task = getDocument({ data: new Uint8Array(await file.arrayBuffer()) }); pdf = await task.promise; } catch (e) {
+        await task?.destroy();
+        yield { seq, base, error: (e as Error)?.name === 'PasswordException' ? 'Password-protected PDF' : `PDF could not be opened: ${(e as Error)?.message ?? e}` };
+        continue;
       }
+      const n = pdf.numPages;
+      if (!n) { await task!.destroy(); continue; }
+      this.progress.update((s) => ({ ...s, pages: s.pages + n }));
+      let left = n;
+      const release = () => { if (--left === 0) void task!.destroy(); }; // frees the worker's copy of the PDF
+      for (let p = 1; p <= n; p++) yield { seq: seq + p, base: { ...base, page: p, pages: n }, pdf, release };
     }
-    this.progress.update((s) => ({ ...s, running: false }));
+  }
+
+  private async process({ seq, base, pdf, release, error }: Job, decode: Decode): Promise<void> {
+    if (error || !pdf) return this.add(seq, { ...base, status: 'Error', note: error ?? '' });
+    try {
+      const page = await pdf.getPage(base.page);
+      try { this.add(seq, { ...base, ...(await readPage(page, decode)) }); } finally { page.cleanup(); }
+    } catch (e) {
+      this.add(seq, { ...base, status: 'Error', note: `Page could not be read: ${e}` });
+    } finally {
+      release!();
+      this.progress.update((s) => ({ ...s, done: s.done + 1 }));
+    }
   }
 
   /** Render one page for the preview panel. */
@@ -78,8 +96,9 @@ export class EngineService {
     try { return await render(await (await task.promise).getPage(pageNo), 110); } finally { await task.destroy(); }
   }
 
-  private add(r: Partial<StampRow> & Pick<StampRow, 'file' | 'path' | 'page' | 'pages' | 'status'>): void {
-    const row: StampRow = { id: 0, number: '', numberType: '', system: '', state: '', readFrom: '', note: '', newName: '', fields: {}, ...r };
-    this.rows.update((rows) => finalise([...rows, { ...row, id: rows.length + 1 }]));
+  /** Pages finish out of order; seq (file, then page) keeps the list in file order and doubles as the row id. */
+  private add(seq: number, r: Partial<StampRow> & Pick<StampRow, 'file' | 'path' | 'page' | 'pages' | 'status'>): void {
+    const row: StampRow = { number: '', numberType: '', system: '', state: '', readFrom: '', note: '', newName: '', fields: {}, ...r, id: seq };
+    this.rows.update((rows) => finalise([...rows, row].sort((a, b) => a.id - b.id)));
   }
 }
