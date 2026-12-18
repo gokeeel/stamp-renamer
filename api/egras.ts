@@ -38,8 +38,9 @@ export default {
         return new Response(body, { headers: { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' } });
       }
       return fail(502, 'Too many redirects');
-    } catch {
-      return fail(504, 'e-GRAS did not answer');
+    } catch (e) {
+      const why = (e as { cause?: { code?: string } }).cause?.code ?? (e as Error).name; // e.g. ECONNRESET, TimeoutError
+      return fail(504, `e-GRAS did not answer (${why})`);
     }
   },
 };
