@@ -28,3 +28,13 @@ export function carryOver(saved: Saved | null, inputs: InputFile[]): StampRow[] 
     .map((r) => ({ ...r, id: (index.get(r.path)! + 1) * 100_000 + r.page }))
     .sort((a, b) => a.id - b.id);
 }
+
+/** Pages read at once, as the person chose on this computer: 1 (least memory), 2 or 4 (fastest). Measured on 15 pages
+ *  (Dec 2026): 1 = 38 s, 2 = 17 s and +1.4 GB, 4 = 11 s and +2.6 GB. */
+export const LANE_CHOICES = [1, 2, 4] as const;
+const LANES_KEY = 'stamp-renamer.lanes';
+export function savedLanes(fallback: number): number {
+  const n = Number(localStorage.getItem(LANES_KEY));
+  return (LANE_CHOICES as readonly number[]).includes(n) ? n : fallback;
+}
+export function saveLanes(n: number): void { localStorage.setItem(LANES_KEY, String(n)); }

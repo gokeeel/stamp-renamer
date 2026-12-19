@@ -1,4 +1,4 @@
-import { carryOver, Saved } from './resume';
+import { carryOver, savedLanes, saveLanes, Saved } from './resume';
 import { StampRow } from './batch';
 
 const row = (id: number, path: string, page: number, pages: number): StampRow => ({
@@ -21,5 +21,20 @@ describe('carryOver (resume a batch after the tab closed)', () => {
   it('keeps nothing for a different folder, or when nothing was saved', () => {
     expect(carryOver(saved, [input('x.pdf', 10)])).toEqual([]);
     expect(carryOver(null, [input('a.pdf', 10)])).toEqual([]);
+  });
+});
+
+describe('savedLanes (how many pages at once the person chose)', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('uses the default until a choice is saved, then the choice', () => {
+    expect(savedLanes(2)).toBe(2);
+    saveLanes(4);
+    expect(savedLanes(2)).toBe(4);
+  });
+
+  it('ignores a stored value that is not one of the offered choices', () => {
+    localStorage.setItem('stamp-renamer.lanes', '99');
+    expect(savedLanes(2)).toBe(2);
   });
 });

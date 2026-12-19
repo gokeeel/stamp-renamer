@@ -30,6 +30,14 @@
         <button class="btn btn-primary" (click)="folder.click()" [disabled]="progress().running"><i class="bx bx-folder-open"></i> Choose folder</button>
         <button class="btn btn-outline-primary" (click)="files.click()" [disabled]="progress().running"><i class="bx bx-file"></i> Choose files</button>
       </div>
+      <label class="small text-muted mt-3 d-block">Memory use
+        <select class="form-select form-select-sm d-inline-block w-auto ms-1" [value]="engine.lanes()"
+                (change)="engine.setLanes(+$any($event.target).value)" [disabled]="progress().running">
+          <option value="1">Low: 1 page at a time (slowest)</option>
+          <option value="2">Normal: 2 pages at a time (about +1.4 GB)</option>
+          <option value="4">High: 4 pages at a time (fastest, about +2.6 GB)</option>
+        </select>
+      </label>
       <input #folder type="file" webkitdirectory multiple hidden (change)="onPick(folder)" />
       <input #files type="file" accept="application/pdf,.pdf" multiple hidden (change)="onPick(files)" />
     </div>

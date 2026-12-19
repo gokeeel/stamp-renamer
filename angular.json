@@ -37,6 +37,11 @@
                 "glob": "pdf.worker.min.mjs",
                 "input": "node_modules/pdfjs-dist/build",
                 "output": "pdfjs"
+              },
+              {
+                "glob": "{openjpeg,jbig2,qcms_bg}.wasm",
+                "input": "node_modules/pdfjs-dist/wasm",
+                "output": "pdfjs/wasm"
               }
             ],
             "styles": [

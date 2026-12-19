@@ -1,9 +1,9 @@
 import { Injectable, signal } from '@angular/core';
-import { getDocument, GlobalWorkerOptions, PDFDocumentProxy } from 'pdfjs-dist';
+import { GlobalWorkerOptions, PDFDocumentProxy } from 'pdfjs-dist';
 import { finalise, StampRow } from './batch';
-import { Decode, pdfText, Portal, readPage, render } from './page-reader';
+import { Decode, openPdf, pdfText, Portal, readPage, render } from './page-reader';
 import type { DecodeReply } from './barcode.worker';
-import { carryOver, forgetBatch, loadBatch, saveBatch } from './resume';
+import { carryOver, forgetBatch, loadBatch, saveBatch, savedLanes, saveLanes } from './resume';
 import { hasExtension, viaExtension } from './egras-extension';
 
 GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
@@ -15,14 +15,16 @@ export interface Progress { running: boolean; file: string; fileNo: number; file
 /** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
 interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string }
 
-// Pages read at once. Measured on 38 pages (Dec 2026): 2 lanes were as fast as 4 and the memory peak was the same, so 2.
-// Chrome reports RAM rounded down and capped at 8 GB; a PC with under 4 GB gets 1 lane.
+// Pages read at once: the person's choice (Memory use), else 2; a PC under 4 GB starts at 1.
+// Chrome reports RAM rounded down and capped at 8 GB.
 const RAM_GB = (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory ?? 8;
-const LANES = RAM_GB < 4 ? 1 : 2;
 
 @Injectable({ providedIn: 'root' })
 export class EngineService {
   readonly rows = signal<StampRow[]>([]);
+  /** Pages read at once; the person picks it under Memory use. Takes effect from the next run. */
+  readonly lanes = signal(savedLanes(RAM_GB < 4 ? 1 : 2));
+  setLanes(n: number): void { saveLanes(n); this.lanes.set(n); }
   readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0, finishedAt: 0, cancelled: false });
   private cancelled = false;
   /** This run's files, and a pending save of its rows (so a closed tab can carry on). */
@@ -46,9 +48,11 @@ export class EngineService {
 
   /** One barcode worker per lane, so pages are decoded in parallel. */
   private decoders: Decode[] = [];
+  private workers: Worker[] = [];
 
   private newDecoder(): Decode {
     const worker = new Worker(new URL('./barcode.worker', import.meta.url), { type: 'module' });
+    this.workers.push(worker);
     const pending = new Map<number, (r: DecodeReply) => void>();
     let nextId = 0;
     worker.onmessage = ({ data }: MessageEvent<DecodeReply>) => { pending.get(data.id)?.(data); pending.delete(data.id); };
@@ -78,7 +82,9 @@ export class EngineService {
     const kept = carryOver(loadBatch(), inputs);
     this.rows.set(finalise(kept));
     this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: kept.filter((r) => r.page).length, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
-    while (this.decoders.length < LANES) this.decoders.push(this.newDecoder());
+    const lanes = this.lanes();
+    while (this.decoders.length > lanes) { this.workers.pop()!.terminate(); this.decoders.pop(); } // fewer lanes: free their memory
+    while (this.decoders.length < lanes) this.decoders.push(this.newDecoder());
     const jobs = this.jobs(inputs, kept); // an async generator queues concurrent next() calls, so lanes share it safely
     try { await Promise.all(this.decoders.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); })); }
     finally {
@@ -111,8 +117,8 @@ export class EngineService {
       if (mine.some((r) => !r.page)) continue; // the file itself failed last time: its Error row is kept
       if (mine.length && mine.length === mine[0].pages) { this.progress.update((s) => ({ ...s, pages: s.pages + mine.length })); continue; } // all read
       if (!/\.pdf$/i.test(file.name)) { yield { seq, base, error: 'Not a PDF' }; continue; }
-      let task: ReturnType<typeof getDocument> | undefined, pdf: PDFDocumentProxy;
-      try { task = getDocument({ data: new Uint8Array(await file.arrayBuffer()) }); pdf = await task.promise; } catch (e) {
+      let task: ReturnType<typeof openPdf> | undefined, pdf: PDFDocumentProxy;
+      try { task = openPdf(new Uint8Array(await file.arrayBuffer())); pdf = await task.promise; } catch (e) {
         await task?.destroy();
         yield { seq, base, error: (e as Error)?.name === 'PasswordException' ? 'Password-protected PDF' : `PDF could not be opened: ${(e as Error)?.message ?? e}` };
         continue;
@@ -152,7 +158,7 @@ export class EngineService {
   async preview(path: string, pageNo: number): Promise<ImageData | null> {
     const file = this.files.get(path);
     if (!file || !pageNo) return null;
-    const task = getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+    const task = openPdf(new Uint8Array(await file.arrayBuffer()));
     try { return await render(await (await task.promise).getPage(pageNo), 110); } finally { await task.destroy(); }
   }
 

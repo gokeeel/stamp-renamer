@@ -19,6 +19,10 @@ type Ops = Awaited<ReturnType<PDFPageProxy['getOperatorList']>>;
 interface PdfImage { width: number; height: number; bitmap?: ImageBitmap; data?: Uint8ClampedArray; kind?: number }
 const FORMAT_SOURCE: Record<string, Source> = { QRCode: 'QR', DataMatrix: 'Data Matrix', Code128: 'Code 128', Code39: 'Code 39' };
 
+/** Opens a PDF. wasmUrl: pdf.js decodes JPEG 2000 (JPXDecode) and JBIG2 scans with these decoders; without them
+ *  such a page draws blank, for the preview and for reading the QR alike (scan apps often save JPEG 2000). */
+export const openPdf = (data: Uint8Array) => getDocument({ data, wasmUrl: '/pdfjs/wasm/' });
+
 export async function render(page: PDFPageProxy, dpi: number): Promise<ImageData> {
   const viewport = page.getViewport({ scale: dpi / 72 });
   const canvas = Object.assign(document.createElement('canvas'), { width: Math.floor(viewport.width), height: Math.floor(viewport.height) });
@@ -164,7 +168,7 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
 
 /** Every page's text of a PDF given as bytes (the e-GRAS soft copy). */
 export async function pdfText(data: Uint8Array): Promise<string> {
-  const task = getDocument({ data });
+  const task = openPdf(data);
   try {
     const pdf = await task.promise, out: string[] = [];
     for (let p = 1; p <= pdf.numPages; p++)
