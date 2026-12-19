@@ -29,8 +29,9 @@ export function carryOver(saved: Saved | null, inputs: InputFile[]): StampRow[] 
     .sort((a, b) => a.id - b.id);
 }
 
-/** Pages read at once, as the person chose on this computer: 1 (least memory), 2 or 4 (fastest). Measured on 15 pages
- *  (Dec 2026): 1 = 38 s, 2 = 17 s and +1.4 GB, 4 = 11 s and +2.6 GB. */
+/** Pages read at once, as the person chose on this computer: 1 (least memory), 2 or 4 (fastest). Golden run, 751 pages
+ *  (Dec 2026), tab memory / peak CPU: 1 = 14:19, 0.7 GB, 104%; 2 = 8:27, 1.3 GB, 185%; 4 = 7:54, 2.1 GB, 357%.
+ *  Same results on all three. 4 is only 7% faster than 2, so 2 stays the default. */
 export const LANE_CHOICES = [1, 2, 4] as const;
 const LANES_KEY = 'stamp-renamer.lanes';
 export function savedLanes(fallback: number): number {
