@@ -13,8 +13,10 @@ export interface Progress { running: boolean; file: string; fileNo: number; file
 /** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
 interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string }
 
-// ponytail: 2-4 lanes; each holds a 600 dpi page (~140 MB) while it works, so more lanes trade memory for little speed.
-const LANES = Math.min(4, Math.max(2, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 4) / 2)));
+// Pages read at once. Measured on 38 pages (Dec 2026): 2 lanes were as fast as 4 and the memory peak was the same, so 2.
+// Chrome reports RAM rounded down and capped at 8 GB; a PC with under 4 GB gets 1 lane.
+const RAM_GB = (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory ?? 8;
+const LANES = RAM_GB < 4 ? 1 : 2;
 
 @Injectable({ providedIn: 'root' })
 export class EngineService {

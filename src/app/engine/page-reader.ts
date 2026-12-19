@@ -19,20 +19,22 @@ type Ops = Awaited<ReturnType<PDFPageProxy['getOperatorList']>>;
 interface PdfImage { width: number; height: number; bitmap?: ImageBitmap; data?: Uint8ClampedArray; kind?: number }
 const FORMAT_SOURCE: Record<string, Source> = { QRCode: 'QR', DataMatrix: 'Data Matrix', Code128: 'Code 128', Code39: 'Code 39' };
 
-export async function render(page: PDFPageProxy, dpi: number, blur = false): Promise<ImageData> {
+export async function render(page: PDFPageProxy, dpi: number): Promise<ImageData> {
   const viewport = page.getViewport({ scale: dpi / 72 });
   const canvas = Object.assign(document.createElement('canvas'), { width: Math.floor(viewport.width), height: Math.floor(viewport.height) });
+  const canvasContext = canvas.getContext('2d')!;
   // 'print' draws in one go; 'display' draws a slice per animation frame, which browsers pause in hidden tabs (the batch stalls).
-  await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport, intent: 'print' }).promise;
-  return pixels(canvas, canvas.width, canvas.height, blur);
+  await page.render({ canvas, canvasContext, viewport, intent: 'print' }).promise;
+  const out = canvasContext.getImageData(0, 0, canvas.width, canvas.height); // read in place: no second full-page canvas
+  canvas.width = canvas.height = 0; // release the bitmap now, not at garbage collection
+  return out;
 }
 
-/** Copy a source onto a w x h canvas (optionally blurred: joins speckled QR dots) and read its pixels. */
-function pixels(src: CanvasImageSource, w: number, h: number, blur: boolean): ImageData {
+/** Copy a source onto a w x h canvas and read its pixels. */
+function pixels(src: CanvasImageSource, w: number, h: number): ImageData {
   const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   ctx.imageSmoothingQuality = 'high';
-  if (blur) ctx.filter = 'blur(1px)';
   ctx.drawImage(src, 0, 0, w, h);
   const out = ctx.getImageData(0, 0, w, h);
   canvas.width = canvas.height = 0; // release the bitmap now, not at garbage collection
@@ -63,7 +65,7 @@ async function embeddedImages(page: PDFPageProxy, ops: Ops): Promise<ImageData[]
       src = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
       src.getContext('2d')!.putImageData(toRgba(img), 0, 0);
     }
-    return pixels(src!, img.width, img.height, false);
+    return pixels(src!, img.width, img.height);
   });
 }
 
@@ -109,7 +111,7 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
   const scans = await embeddedImages(page, ops);
   const scanCopies = scans.map((i) => new ImageData(new Uint8ClampedArray(i.data), i.width, i.height)); // pass 2 hands the originals away
 
-  // Cheapest first, the same order as the Python version; each pass rescued at least one real scan.
+  // Cheapest first, the same order as the Python version; each pass rescued at least one real scan on the golden run.
   // The embedded pass reads the scan's own pixels (2x bicubic, read as grey and Otsu black/white): pdf.js's page rendering
   // resamples differently from pdfium and lost QR codes that the scan itself still holds.
   const passes: (() => Promise<{ text: string; format: string }[]>)[] = [
@@ -119,7 +121,8 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     // Coloured imprints (pink e-franking): the darkest channel turns the ink dark; the 300 dpi page, then the scan itself.
     async () => [...await decode(await render(page, 300), 'ink'), ...(await Promise.all(scanCopies.map((i) => decode(i, 'ink')))).flat()],
     async () => decode(await render(page, 600), 'none'),
-    async () => decode(await render(page, 600, true), 'bw'), // blur + b/w joins speckled dots
+    // A 600 dpi blur + black/white step used to follow. On the 751-page golden run it found 0 of 472 numbers while
+    // holding the most memory (a 600 dpi page plus two copies) on every page without a stamp, so it was removed.
   ];
   let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '';
   for (const pass of passes) {

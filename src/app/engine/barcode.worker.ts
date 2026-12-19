@@ -34,7 +34,6 @@ async function decode({ image, cleanup }: DecodeRequest): Promise<Code[]> {
     return [...plain, ...await read(rgba(b, w, h, otsuThreshold(b)))];
   }
   const g = toGrey(image);
-  if (cleanup === 'bw') return read(rgba(g, w, h, otsuThreshold(g)));
   const x2 = await greyThenBw(upscale(g, w, h, 2), w * 2, h * 2);
   // ponytail: 2.5x only for small scans (<= ~250 dpi); a bigger one would need ~200 MB per page. TN e-Stamps needed it.
   if (found2d(x2) || Math.max(w, h) > 3000) return x2;

@@ -26,7 +26,7 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
 
 /** 'up2' = 2x bicubic, read as grey, then (if no 2D code yet) as Otsu black/white; small scans also get 2.5x.
  *  'ink' = darkest channel (coloured imprints), then blurred Otsu black/white. */
-export type Cleanup = 'none' | 'bw' | 'up2' | 'ink';
+export type Cleanup = 'none' | 'up2' | 'ink';
 
 /** A grey image as RGBA ImageData; with a threshold, pure black/white. */
 export function rgba(g: Uint8ClampedArray, width: number, height: number, threshold = -1): ImageData {
