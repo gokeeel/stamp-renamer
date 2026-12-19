@@ -33,7 +33,9 @@ stamp's number, the duplicates flagged, and a ZIP of the files renamed by number
 - A stamp's bytes leave the browser. (One exception, by request: a Haryana stamp's QR holds only an e-GRAS link.
   The page sends that link, never the scan, to `api/egras.ts`, which fetches the official soft copy from
   egrashry.nic.in and passes the PDF back unchanged. It accepts only e-GRAS stamp-report links, checks every
-  redirect, fetches one at a time with a pause, and stores and logs nothing.)
+  redirect, fetches one at a time with a pause, and stores and logs nothing. e-GRAS refuses cloud servers, so
+  on the live site the optional browser extension in `extension/` fetches the same link from the inward
+  computer's own connection instead; the page uses it whenever it is installed.)
 - A wrong number ends up in a file name without being flagged.
 - The original files get changed.
 

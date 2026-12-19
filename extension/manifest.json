@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Stamp Renamer e-GRAS reader",
+  "version": "1.0.0",
+  "description": "Lets the Stamp Renamer portal read Haryana e-GRAS stamp soft copies from this computer. Reads nothing else.",
+  "background": { "service_worker": "service-worker.js", "type": "module" },
+  "host_permissions": ["https://egrashry.nic.in/*"],
+  "content_scripts": [{
+    "matches": ["https://stamp-renamer.vercel.app/*", "http://localhost:4300/*"],
+    "js": ["bridge.js"],
+    "run_at": "document_start"
+  }]
+}

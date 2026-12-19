@@ -4,6 +4,7 @@ import { finalise, StampRow } from './batch';
 import { Decode, pdfText, Portal, readPage, render } from './page-reader';
 import type { DecodeReply } from './barcode.worker';
 import { carryOver, forgetBatch, loadBatch, saveBatch } from './resume';
+import { hasExtension, viaExtension } from './egras-extension';
 
 GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
 
@@ -34,6 +35,7 @@ export class EngineService {
   private portalChain: Promise<unknown> = Promise.resolve();
   private portal: Portal = (link) => {
     const job = this.portalChain.then(async () => {
+      if (hasExtension()) return pdfText(await viaExtension(link)); // fetched from this computer (cloud relays are refused)
       const r = await fetch(`/api/egras?u=${encodeURIComponent(link)}`);
       if (!r.ok) throw new Error((await r.text()) || `relay answered ${r.status}`);
       return pdfText(new Uint8Array(await r.arrayBuffer()));
