@@ -124,8 +124,8 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     // A 600 dpi blur + black/white step used to follow. On the 751-page golden run it found 0 of 472 numbers while
     // holding the most memory (a 600 dpi page plus two copies) on every page without a stamp, so it was removed.
   ];
-  let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '';
-  for (const pass of passes) {
+  let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '', quick = false;
+  for (const [i, pass] of passes.entries()) {
     const codes = (await pass()).filter((c) => !DOQFY.test(c.text));
     links ||= codes.some((c) => /^https?:\/\//i.test(c.text));
     const found = findMatches(await codesToGathered(codes));
@@ -138,6 +138,9 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     if (found.some(strong)) { codeMatches = found.filter(strong); break; }
     if (!fallback.length) fallback = found;
     if (trusted) break; // trusted text: one cheap pass to fill in fields, never the slow ones
+    // Nothing at all after the 300 dpi read (no code, not even DOQFY's, and no number in the OCR text): one cheap look
+    // for anything code-like before the slow steps (~5 s). Agreement pages without a stamp stop here in about 1 s.
+    if (i === 0 && !codes.length && !textMatches.length && !(await decode(await render(page, 300), 'look')).length) { quick = true; break; }
   }
   if (!codeMatches.length) codeMatches = fallback;
 
@@ -154,7 +157,8 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     return result(code, partial ? 'Check' : 'Renamed', [partial, via, ocrNo ? `OCR text said ${ocrNo.number}; code used` : ''].filter(Boolean).join('. '));
   }
   if (textMatches.length === 1) return result(textMatches[0], 'Check', 'Read from the scan app\'s OCR text only; check against the paper');
-  return { ...EMPTY, note: portalNote || (links ? 'QR holds only a web link (e.g. MP SAMPADA); no number inside' : '') };
+  return { ...EMPTY, note: portalNote || (links ? 'QR holds only a web link (e.g. MP SAMPADA); no number inside'
+    : quick ? 'No code on the page (quick check); slow steps skipped' : '') };
 }
 
 

@@ -1,4 +1,4 @@
-import { darkestChannel, otsuThreshold, rgba, upscale } from './image';
+import { darkestChannel, otsuThreshold, rgba, upscale, finderPatterns } from './image';
 import { confirmNumber, editNumber, finalise, StampRow } from './batch';
 
 describe('image clean-up', () => {
@@ -97,5 +97,29 @@ describe('confirmNumber (a person checked the page in review and the number is r
   it('leaves pages with no number, and other statuses, as they are', () => {
     expect(confirmNumber({ ...r, number: '', status: 'No stamp found' })).toMatchObject({ status: 'No stamp found' });
     expect(confirmNumber({ ...r, status: 'Error' })).toMatchObject({ status: 'Error' });
+  });
+});
+
+describe('finderPatterns (is there anything QR-like on the page?)', () => {
+  const W = 400, H = 300;
+  const page = () => new Uint8ClampedArray(W * H).fill(255);
+  const box = (g: Uint8ClampedArray, x: number, y: number, size: number, v: number) => {
+    for (let j = y; j < y + size; j++) for (let i = x; i < x + size; i++) g[j * W + i] = v;
+  };
+  // A QR corner square: 7x7 modules dark, 5x5 light, 3x3 dark. Module = 4 px here (a small, low-resolution QR).
+  const finder = (g: Uint8ClampedArray, x: number, y: number, m = 4) => { box(g, x, y, 7 * m, 0); box(g, x + m, y + m, 5 * m, 255); box(g, x + 2 * m, y + 2 * m, 3 * m, 0); };
+
+  it('counts the three corner squares of a QR', () => {
+    const g = page();
+    finder(g, 40, 40); finder(g, 200, 40); finder(g, 40, 200);
+    expect(finderPatterns(g, W, H)).toBe(3);
+  });
+
+  it('finds nothing on a blank page or a ruled table', () => {
+    expect(finderPatterns(page(), W, H)).toBe(0);
+    const g = page();
+    for (let y = 20; y < H; y += 25) g.fill(0, y * W, (y + 2) * W);
+    for (let x = 30; x < W; x += 60) for (let y = 0; y < H; y++) g[y * W + x] = 0;
+    expect(finderPatterns(g, W, H)).toBe(0);
   });
 });

@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 // Decodes barcodes off the main thread so the page stays responsive. Same engine as the Python version (zxing-cpp).
-import { blur3, darkestChannel, otsuThreshold, rgba, toGrey, upscale, type Cleanup } from './image';
+import { blur3, darkestChannel, finderPatterns, otsuThreshold, rgba, toGrey, upscale, type Cleanup } from './image';
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
 
 prepareZXingModule({
@@ -16,6 +16,12 @@ const read = async ({ data, width, height }: ImageData) =>
     { formats: ['QRCode', 'DataMatrix', 'Code128', 'Code39'], tryHarder: true, maxNumberOfSymbols: 8 })).map((c) => ({ text: c.text, format: c.format }));
 
 type Code = { text: string; format: string };
+
+/** Everything zxing locates, including codes it could not decode (returnErrors). */
+const locate = async ({ data, width, height }: ImageData) =>
+  (await readBarcodes(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height),
+    { formats: ['QRCode', 'DataMatrix', 'Code128', 'Code39'], tryHarder: true, maxNumberOfSymbols: 8, returnErrors: true }))
+    .map((c) => ({ text: '', format: c.format }));
 const found2d = (codes: Code[]) => codes.some((c) => c.format !== 'Code128'); // a Code 128 alone never ends the search
 
 /** Grey, then black/white, of the same picture: the second read only if the first found no 2D code. */
@@ -27,6 +33,13 @@ async function greyThenBw(g: Uint8ClampedArray, w: number, h: number): Promise<C
 async function decode({ image, cleanup }: DecodeRequest): Promise<Code[]> {
   const { width: w, height: h } = image;
   if (cleanup === 'none') return read(image);
+  if (cleanup === 'look') {
+    // Is anything code-like on the page? zxing's located-but-unreadable codes, or QR corner squares; both on the
+    // grey page and on its darkest colour channel (pink e-franking imprints fade in grey). One entry per sign.
+    const ink = darkestChannel(image);
+    const corners = finderPatterns(toGrey(image), w, h) + finderPatterns(ink, w, h);
+    return [...await locate(image), ...await locate(rgba(ink, w, h)), ...Array.from({ length: corners }, () => ({ text: '', format: 'finder' }))];
+  }
   if (cleanup === 'ink') {
     const g = darkestChannel(image), plain = await read(rgba(g, w, h));
     if (found2d(plain)) return plain;

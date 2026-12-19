@@ -25,8 +25,9 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
 }
 
 /** 'up2' = 2x bicubic, read as grey, then (if no 2D code yet) as Otsu black/white; small scans also get 2.5x.
- *  'ink' = darkest channel (coloured imprints), then blurred Otsu black/white. */
-export type Cleanup = 'none' | 'up2' | 'ink';
+ *  'ink' = darkest channel (coloured imprints), then blurred Otsu black/white.
+ *  'look' = no reading: signs that a code is there at all (see barcode.worker.ts). */
+export type Cleanup = 'none' | 'up2' | 'ink' | 'look';
 
 /** A grey image as RGBA ImageData; with a threshold, pure black/white. */
 export function rgba(g: Uint8ClampedArray, width: number, height: number, threshold = -1): ImageData {
@@ -81,4 +82,46 @@ export function blur3(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedA
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
     out[y * w + x] = (t[Math.max(0, y - 1) * w + x] + 2 * t[y * w + x] + t[Math.min(h - 1, y + 1) * w + x] + 8) >> 4;
   return out;
+}
+
+/**
+ * QR corner squares (finder patterns) on a grey page: dark-light-dark-light-dark runs in the ratio 1:1:3:1:1 along a
+ * row, confirmed down the column through their middle. Returns how many distinct ones were seen. One pass over every
+ * second row (~30 ms a page): used only to decide whether a page is worth the slow reading steps.
+ */
+export function finderPatterns(g: Uint8ClampedArray, w: number, h: number): number {
+  const t = otsuThreshold(g), dark = (x: number, y: number) => g[y * w + x] <= t;
+  // Module size if the five runs fit 1:1:3:1:1 (each within half a module, as zxing allows), else 0.
+  const fits = (r: number[]) => {
+    const m = r.reduce((a, b) => a + b, 0) / 7, v = m / 2;
+    return m >= 1 && Math.abs(r[0] - m) < v && Math.abs(r[1] - m) < v && Math.abs(r[2] - 3 * m) < 3 * v
+      && Math.abs(r[3] - m) < v && Math.abs(r[4] - m) < v ? m : 0;
+  };
+  // The same five runs, counted up and down the column x from a point y inside the centre block.
+  const column = (x: number, y: number, limit: number) => {
+    const c = [0, 0, 0, 0, 0];
+    let k = y;
+    for (const [i, want] of [[2, true], [1, false], [0, true]] as const) while (k >= 0 && dark(x, k) === want && c[i] < limit) { c[i]++; k--; }
+    k = y + 1;
+    for (const [i, want] of [[2, true], [3, false], [4, true]] as const) while (k < h && dark(x, k) === want && c[i] < 2 * limit) { c[i]++; k++; }
+    return fits(c);
+  };
+  const seen: { x: number; y: number; m: number }[] = [];
+  for (let y = 0; y < h; y += 2) {
+    const runs: number[] = [];
+    let colour = dark(0, y), len = 0;
+    for (let x = 0; x <= w; x++) {
+      const d = x < w ? dark(x, y) : !colour;
+      if (d === colour) { len++; continue; }
+      runs.push(len);
+      if (colour && runs.length >= 5) { // a dark run just ended, so the last five runs are dark-light-dark-light-dark
+        const r = runs.slice(-5), m = fits(r);
+        const cx = x - r[4] - r[3] - Math.ceil(r[2] / 2);
+        if (m && column(cx, y, Math.ceil(4 * m)) && !seen.some((s) => Math.abs(s.x - cx) < 4 * m && Math.abs(s.y - y) < 4 * m)) seen.push({ x: cx, y, m });
+      }
+      colour = d;
+      len = 1;
+    }
+  }
+  return seen.length;
 }
