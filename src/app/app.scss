@@ -35,5 +35,7 @@
 
 .resume { background: var(--status-progress-bg); color: var(--status-progress-color); border-radius: 8px; padding: 8px 12px; }
 .review .mono { font-family: Consolas, monospace; }
-.vendor .mono, .vendor textarea { font-family: Consolas, monospace; font-size: .78rem; }
-.vendor { border: 1px solid var(--theme-border-color); border-radius: .6rem; padding: 12px; }
+.vendor-bar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding: 6px 10px; border-radius: .5rem; background: var(--theme-color-faint-30); }
+.vendor-bar.error { background: var(--status-rejected-bg); color: var(--status-rejected-color); }
+.vendor-bar .act { border: 0; background: none; color: inherit; font-size: 1.1rem; }
+.vendor-lists .mono { font-family: Consolas, monospace; font-size: .78rem; }

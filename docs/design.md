@@ -176,7 +176,8 @@ Every page goes through the same three steps:
   crashes, the rows read so far (numbers, party names and other fields; never the PDFs) stay in this
   browser's local storage until the batch finishes or the user clicks Discard. Choosing the same folder
   again reads only the pages not read yet; a file whose size changed is read again.
-- **Vendor list:** pasted text is compared with the scanned numbers on the page only. "Missing" lists only
+- **Vendor list:** any PDF with text, Excel (.xlsx), CSV or text file is read on the page and compared
+  with the scanned numbers. A scanned list (no text layer) and old .xls files are refused with a message. "Missing" lists only
   numbers a rule recognises without a label (SHCIL `IN-…`, Bihar `BR…`); other systems still match.
 - **DOQFY's own QR** (a `doqfy.in` link that repeats the number) is ignored; the issuer's code is the source.
 - **e-Franking Data Matrix** names a page only when no e-Stamp code is on it (Bihar paper carries both).

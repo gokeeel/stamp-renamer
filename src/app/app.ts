@@ -6,7 +6,7 @@ import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
-import { vendorCheck } from './engine/vendor';
+import { fileText, vendorCheck } from './engine/vendor';
 
 @Component({
   selector: 'app-root',
@@ -32,10 +32,11 @@ export class App {
   protected readonly review = signal<number[]>([]);
   protected readonly reviewAt = signal(0);
   protected readonly toReview = computed(() => this.rows().filter((r) => r.status === 'Check' || r.status === 'No stamp found'));
-  /** The vendor's list, pasted; compared live with the scanned numbers. Kept only in this page. */
-  protected readonly vendorOpen = signal(false);
-  protected readonly vendorText = signal('');
-  protected readonly vendor = computed(() => this.vendorText().trim() ? vendorCheck(this.vendorText(), this.rows().map((r) => r.number)) : null);
+  /** The vendor's list (any PDF, Excel, CSV or text file); compared live with the scanned numbers. Kept only in this page. */
+  protected readonly vendorList = signal<{ name: string; text: string } | null>(null);
+  protected readonly vendorError = signal('');
+  protected readonly vendorDetails = signal(false);
+  protected readonly vendor = computed(() => { const v = this.vendorList(); return v ? vendorCheck(v.text, this.rows().map((r) => r.number)) : null; });
   private readonly reviewBox = viewChild<ElementRef<HTMLInputElement>>('reviewBox');
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('previewCanvas');
   private readonly exportBox = viewChild<ElementRef<HTMLElement>>('exportBox');
@@ -135,11 +136,17 @@ export class App {
     setTimeout(() => this.reviewBox()?.nativeElement.select());
   }
 
+  protected async pickVendor(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = ''; // the same file again must fire change
+    if (!file) return;
+    try { this.vendorList.set({ name: file.name, text: await fileText(file) }); this.vendorError.set(''); }
+    catch (e) { this.vendorList.set(null); this.vendorError.set((e as Error).message); }
+  }
+
   protected discardUnfinished() { this.engine.forgetUnfinished(); this.unfinished.set(null); }
 
   protected editNumber({ id, number }: NumberEdit) { this.engine.edit(id, (r) => editNumber(r, number)); }
-
-  protected sel(e: Event) { return (e.target as HTMLTextAreaElement).value; }
 
   protected zoomBy(step: number) { this.zoom.update((z) => Math.min(4, Math.max(0.5, +(z + step).toFixed(2)))); }
 

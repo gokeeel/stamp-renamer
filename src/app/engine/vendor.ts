@@ -15,3 +15,25 @@ export function vendorCheck(text: string, scanned: string[]): VendorCheck {
   const onList = (n: string) => t.includes(n.toUpperCase());
   return { matched: scans.filter(onList), missing: listed.filter((n) => !scans.includes(n)), extra: scans.filter((n) => !onList(n)) };
 }
+
+/** The text of a vendor's list: a PDF's text layer, every cell of an Excel workbook, or a CSV / text file as it is. */
+export async function fileText(file: File): Promise<string> {
+  const ext = file.name.toLowerCase().split('.').pop();
+  if (ext === 'csv' || ext === 'txt') return file.text();
+  if (ext === 'pdf') {
+    const { pdfText } = await import('./page-reader');
+    const text = await pdfText(new Uint8Array(await file.arrayBuffer()));
+    // ponytail: a scanned list has no text layer and is not OCR'd here; the vendor's own PDF or Excel usually has text.
+    if (!text.trim()) throw new Error('This PDF has no text (it is a scan). Use the vendor\'s Excel or a PDF with selectable text.');
+    return text;
+  }
+  if (ext === 'xlsx') {
+    const { Workbook } = await import('exceljs');
+    const wb = new Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    const lines: string[] = [];
+    wb.eachSheet((ws) => ws.eachRow((row) => { const cells: string[] = []; row.eachCell((c) => cells.push(c.text)); lines.push(cells.join('\t')); }));
+    return lines.join('\n');
+  }
+  throw new Error(`${file.name}: choose a PDF, Excel (.xlsx), CSV or text file. An old .xls opens in Excel and saves as .xlsx.`);
+}
