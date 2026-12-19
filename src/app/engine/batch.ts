@@ -42,3 +42,8 @@ export function editNumber(r: StampRow, value: string): StampRow {
   const status: Status = !number ? 'No stamp found' : problem ? 'Check' : 'Renamed';
   return { ...r, number, status, readFrom: 'Edited', note: ['Edited by hand', problem].filter(Boolean).join(': ') };
 }
+
+/** In review a person compared the number with the page and it is right: a Check page is done. finalise() re-checks duplicates. */
+export function confirmNumber(r: StampRow): StampRow {
+  return r.status === 'Check' && r.number ? { ...r, status: 'Renamed', note: 'Checked by hand' } : r;
+}

@@ -1,7 +1,7 @@
 import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, ElementRef, HostListener, inject, signal, viewChild } from '@angular/core';
 import { EngineService, InputFile } from './engine/engine.service';
-import { editNumber, StampRow } from './engine/batch';
+import { confirmNumber, editNumber, StampRow } from './engine/batch';
 import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
 import { SheetView } from './ui/sheet-view';
@@ -27,6 +27,11 @@ export class App {
   protected readonly zoom = signal(1);
   /** Rows a closed tab left behind; choosing the same folder again carries on from them. */
   protected readonly unfinished = signal(this.engine.unfinished());
+  /** Review mode: the pages that need a person, fixed when it starts so a corrected page does not shift the list. */
+  protected readonly review = signal<number[]>([]);
+  protected readonly reviewAt = signal(0);
+  protected readonly toReview = computed(() => this.rows().filter((r) => r.status === 'Check' || r.status === 'No stamp found'));
+  private readonly reviewBox = viewChild<ElementRef<HTMLInputElement>>('reviewBox');
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('previewCanvas');
   private readonly exportBox = viewChild<ElementRef<HTMLElement>>('exportBox');
   private readonly now = signal(Date.now());
@@ -100,6 +105,29 @@ export class App {
     } finally {
       this.exporting.set('');
     }
+  }
+
+  protected startReview() {
+    this.review.set(this.toReview().map((r) => r.id));
+    this.goTo(0);
+  }
+
+  /** Enter: a new number is saved; the same number means a person checked it (Check becomes Renamed). Skip leaves the page as it is. */
+  protected reviewSave(value: string, skip = false) {
+    const r = this.preview(), v = value.trim();
+    if (r && !skip && v && v !== r.number) this.editNumber({ id: r.id, number: v });
+    else if (r && !skip && v) this.engine.edit(r.id, confirmNumber);
+    this.goTo(this.reviewAt() + 1);
+  }
+
+  protected closePreview() { this.preview.set(null); this.review.set([]); }
+
+  private goTo(at: number) {
+    const r = this.rows().find((x) => x.id === this.review()[at]);
+    if (!r) return this.closePreview(); // past the last page (or it was removed): review done
+    this.reviewAt.set(at);
+    void this.showPreview(r);
+    setTimeout(() => this.reviewBox()?.nativeElement.select());
   }
 
   protected discardUnfinished() { this.engine.forgetUnfinished(); this.unfinished.set(null); }

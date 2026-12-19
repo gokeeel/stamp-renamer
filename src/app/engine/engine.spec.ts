@@ -1,5 +1,5 @@
 import { darkestChannel, otsuThreshold, rgba, upscale } from './image';
-import { editNumber, finalise, StampRow } from './batch';
+import { confirmNumber, editNumber, finalise, StampRow } from './batch';
 
 describe('image clean-up', () => {
   it('upscale x2 matches OpenCV INTER_CUBIC (what the Python version used)', () => {
@@ -85,5 +85,17 @@ describe('editNumber (a person corrects a number in Sheet view)', () => {
   it('an Error row (unreadable file) cannot be given a number', () => {
     const r = row({ status: 'Error', note: 'Password-protected PDF' });
     expect(editNumber(r, 'IN-KA15673950072278V')).toBe(r);
+  });
+});
+
+describe('confirmNumber (a person checked the page in review and the number is right)', () => {
+  const r = { id: 1, file: 'a.pdf', path: 'a.pdf', page: 1, pages: 1, number: 'IN-KA15673950072278V', numberType: 'Certificate No.', system: '', state: 'KA',
+    readFrom: 'OCR text', status: 'Check', note: 'Read from OCR text', newName: '', fields: {} } as StampRow;
+  it('turns a Check page into Renamed, keeping where the number was read from', () => {
+    expect(confirmNumber(r)).toMatchObject({ status: 'Renamed', note: 'Checked by hand', readFrom: 'OCR text', number: 'IN-KA15673950072278V' });
+  });
+  it('leaves pages with no number, and other statuses, as they are', () => {
+    expect(confirmNumber({ ...r, number: '', status: 'No stamp found' })).toMatchObject({ status: 'No stamp found' });
+    expect(confirmNumber({ ...r, status: 'Error' })).toMatchObject({ status: 'Error' });
   });
 });
