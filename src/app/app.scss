@@ -35,3 +35,5 @@
 
 .resume { background: var(--status-progress-bg); color: var(--status-progress-color); border-radius: 8px; padding: 8px 12px; }
 .review .mono { font-family: Consolas, monospace; }
+.vendor .mono, .vendor textarea { font-family: Consolas, monospace; font-size: .78rem; }
+.vendor { border: 1px solid var(--theme-border-color); border-radius: .6rem; padding: 12px; }

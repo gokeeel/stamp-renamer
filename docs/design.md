@@ -170,9 +170,14 @@ Every page goes through the same three steps:
 - **A file that can't be read** (locked, corrupt, password-protected): an Error row; the rest of the
   batch carries on. The browser reads a copy of each file, so the "file in use" error from the `.exe`
   can't happen here.
-- **Memory:** one page is rendered at a time and released after reading. The ZIP is built only when
-  the user clicks Export.
-- **Leaving the page** while processing runs triggers a "Leave site?" warning.
+- **Memory:** 2 pages are read at once (1 on PCs Chrome reports under 4 GB) and released after reading.
+  The ZIP is built only when the user clicks Export.
+- **Leaving the page** while processing runs triggers a "Leave site?" warning. If the tab still closes or
+  crashes, the rows read so far (numbers, party names and other fields; never the PDFs) stay in this
+  browser's local storage until the batch finishes or the user clicks Discard. Choosing the same folder
+  again reads only the pages not read yet; a file whose size changed is read again.
+- **Vendor list:** pasted text is compared with the scanned numbers on the page only. "Missing" lists only
+  numbers a rule recognises without a label (SHCIL `IN-…`, Bihar `BR…`); other systems still match.
 - **DOQFY's own QR** (a `doqfy.in` link that repeats the number) is ignored; the issuer's code is the source.
 - **e-Franking Data Matrix** names a page only when no e-Stamp code is on it (Bihar paper carries both).
 - **Speed:** about the same as the Python version, roughly 0.2–1 s per scanned page and near-instant for

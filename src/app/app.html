@@ -64,6 +64,7 @@
       <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
         <h2 class="h6 fw-semibold mb-0">Stamp Details</h2>
         <div class="d-flex gap-2 position-relative" #exportBox>
+          <button class="btn btn-outline-primary" [class.active]="vendorOpen()" (click)="vendorOpen.set(!vendorOpen())"><i class="bx bx-list-check"></i> Vendor list</button>
           @if (toReview().length && !progress().running) {
             <button class="btn btn-outline-primary" (click)="startReview()"><i class="bx bx-check-double"></i> Review {{ toReview().length }}</button>
           }
@@ -83,6 +84,26 @@
           }
         </div>
       </div>
+      @if (vendorOpen()) {
+        <div class="vendor mb-3">
+          <label class="small fw-medium mb-1" for="vendorText">Paste the vendor's list: Excel cells, CSV, email or PDF text. Stays on this page.</label>
+          <textarea id="vendorText" class="form-control mono" rows="4" [value]="vendorText()" (input)="vendorText.set(sel($event))"
+                    placeholder="IN-KA97293596314019Y&#10;IN-DL25991952126155R&#10;…"></textarea>
+          @if (vendor(); as v) {
+            <div class="d-flex gap-3 flex-wrap mt-2 small">
+              <span class="badge-status badge-Renamed">{{ v.matched.length }} matched</span>
+              <span class="badge-status badge-Error">{{ v.missing.length }} missing from the scans</span>
+              <span class="badge-status badge-Check">{{ v.extra.length }} scanned, not on the list</span>
+            </div>
+            <div class="d-flex gap-4 flex-wrap mt-2">
+              @if (v.missing.length) { <div><div class="small fw-medium">Missing from the scans</div>
+                @for (n of v.missing; track n) { <div class="mono small">{{ n }}</div> }</div> }
+              @if (v.extra.length) { <div><div class="small fw-medium">Scanned, not on the list</div>
+                @for (n of v.extra; track n) { <div class="mono small">{{ n }}</div> }</div> }
+            </div>
+          }
+        </div>
+      }
       @if (view() === 'table') {
         <app-stamp-table [rows]="rows()" (open)="showPreview($event)" (edited)="editNumber($event)" (removed)="engine.remove($event)" />
       } @else { <app-sheet-view [rows]="rows()" /> }
