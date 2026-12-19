@@ -13,6 +13,14 @@
       <span class="privacy"><i class="bx bx-lock-alt"></i> Processed in your browser, nothing is uploaded</span>
     </div>
 
+    @if (unfinished(); as u) {
+      <div class="resume mt-3 small d-flex align-items-center justify-content-between gap-2 flex-wrap">
+        <span><i class="bx bx-history"></i> An unfinished batch was found: <strong>{{ u.pages }} pages</strong> read on {{ u.at | date: 'd MMM, h:mm a' }}.
+          Choose the same folder again to carry on; pages already read are not read again.</span>
+        <button class="btn btn-sm btn-outline-primary py-0" (click)="discardUnfinished()">Discard</button>
+      </div>
+    }
+
     <div class="dropzone mt-3" [class.over]="dragging()" (dragover)="$event.preventDefault(); dragging.set(true)"
          (dragleave)="dragging.set(false)" (drop)="onDrop($event)">
       <i class="bx bx-cloud-upload"></i>

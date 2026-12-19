@@ -1,3 +1,4 @@
+import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, ElementRef, HostListener, inject, signal, viewChild } from '@angular/core';
 import { EngineService, InputFile } from './engine/engine.service';
 import { editNumber, StampRow } from './engine/batch';
@@ -8,7 +9,7 @@ import { toCsv } from './export/csv';
 
 @Component({
   selector: 'app-root',
-  imports: [StampTable, SheetView],
+  imports: [StampTable, SheetView, DatePipe],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -24,6 +25,8 @@ export class App {
   protected readonly batchName = signal('stamps');
   protected readonly preview = signal<StampRow | null>(null);
   protected readonly zoom = signal(1);
+  /** Rows a closed tab left behind; choosing the same folder again carries on from them. */
+  protected readonly unfinished = signal(this.engine.unfinished());
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('previewCanvas');
   private readonly exportBox = viewChild<ElementRef<HTMLElement>>('exportBox');
   private readonly now = signal(Date.now());
@@ -82,6 +85,7 @@ export class App {
     this.batchName.set(files[0].path.includes('/') ? files[0].path.split('/')[0] : 'stamps');
     this.engine.clear();
     this.preview.set(null);
+    this.unfinished.set(null);
     this.engine.run(files);
   }
 
@@ -97,6 +101,8 @@ export class App {
       this.exporting.set('');
     }
   }
+
+  protected discardUnfinished() { this.engine.forgetUnfinished(); this.unfinished.set(null); }
 
   protected editNumber({ id, number }: NumberEdit) { this.engine.edit(id, (r) => editNumber(r, number)); }
 

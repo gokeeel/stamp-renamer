@@ -3,6 +3,7 @@ import { getDocument, GlobalWorkerOptions, PDFDocumentProxy } from 'pdfjs-dist';
 import { finalise, StampRow } from './batch';
 import { Decode, pdfText, Portal, readPage, render } from './page-reader';
 import type { DecodeReply } from './barcode.worker';
+import { carryOver, forgetBatch, loadBatch, saveBatch } from './resume';
 
 GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
 
@@ -23,6 +24,9 @@ export class EngineService {
   readonly rows = signal<StampRow[]>([]);
   readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0, finishedAt: 0, cancelled: false });
   private cancelled = false;
+  /** This run's files, and a pending save of its rows (so a closed tab can carry on). */
+  private inputs: InputFile[] = [];
+  private saveTimer = 0;
   /** Original files by path, for the ZIP and the page preview. Never leaves the browser. */
   readonly files = new Map<string, File>();
 
@@ -65,25 +69,45 @@ export class EngineService {
     this.rows.update((rows) => finalise(rows.map((r) => (r.id === id ? change(r) : r))));
   }
 
+  /** Reads every page. Pages of unchanged files already read by an unfinished earlier run (closed tab) are kept, not re-read. */
   async run(inputs: InputFile[]): Promise<void> {
     this.cancelled = false;
-    this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: 0, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
+    this.inputs = inputs;
+    const kept = carryOver(loadBatch(), inputs);
+    this.rows.set(finalise(kept));
+    this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: kept.filter((r) => r.page).length, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
     while (this.decoders.length < LANES) this.decoders.push(this.newDecoder());
-    const jobs = this.jobs(inputs); // an async generator queues concurrent next() calls, so lanes share it safely
+    const jobs = this.jobs(inputs, kept); // an async generator queues concurrent next() calls, so lanes share it safely
     try { await Promise.all(this.decoders.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); })); }
-    finally { this.progress.update((s) => ({ ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled })); }
+    finally {
+      clearTimeout(this.saveTimer);
+      if (this.cancelled) saveBatch(this.rows(), inputs); else forgetBatch(); // finished: nothing left to carry on
+      this.progress.update((s) => ({ ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled }));
+    }
   }
+
+  /** The unfinished batch a closed tab left behind, if any. */
+  unfinished(): { pages: number; at: number } | null {
+    const saved = loadBatch();
+    return saved?.rows.length ? { pages: saved.rows.filter((r) => r.page).length, at: saved.at } : null;
+  }
+
+  forgetUnfinished(): void { forgetBatch(); }
 
   /** Stop after the pages being read right now; rows already read stay. */
   cancel(): void { this.cancelled = true; }
 
   /** Pages in file order. A PDF stays open until its last page is read, then it is freed. */
-  private async *jobs(inputs: InputFile[]): AsyncGenerator<Job> {
+  private async *jobs(inputs: InputFile[], kept: StampRow[]): AsyncGenerator<Job> {
+    const done = new Set(kept.map((r) => r.id));
     for (const [k, { file, path }] of inputs.entries()) {
       if (this.cancelled) return;
       this.files.set(path, file);
       this.progress.update((s) => ({ ...s, file: path, fileNo: k + 1 }));
       const base = { file: file.name, path, page: 0, pages: 0 }, seq = (k + 1) * 100_000; // ponytail: < 100,000 pages per PDF
+      const mine = kept.filter((r) => r.path === path);
+      if (mine.some((r) => !r.page)) continue; // the file itself failed last time: its Error row is kept
+      if (mine.length && mine.length === mine[0].pages) { this.progress.update((s) => ({ ...s, pages: s.pages + mine.length })); continue; } // all read
       if (!/\.pdf$/i.test(file.name)) { yield { seq, base, error: 'Not a PDF' }; continue; }
       let task: ReturnType<typeof getDocument> | undefined, pdf: PDFDocumentProxy;
       try { task = getDocument({ data: new Uint8Array(await file.arrayBuffer()) }); pdf = await task.promise; } catch (e) {
@@ -94,10 +118,15 @@ export class EngineService {
       const n = pdf.numPages;
       if (!n) { await task!.destroy(); continue; }
       this.progress.update((s) => ({ ...s, pages: s.pages + n }));
-      let left = n;
+      let left = n - mine.length;
       const release = () => { if (--left === 0) void task!.destroy(); }; // frees the worker's copy of the PDF
       for (let p = 1; p <= n; p++) {
-        if (this.cancelled) { left -= n - p + 1; if (!left) void task!.destroy(); return; } // free the PDF; nobody reads the rest
+        if (this.cancelled) { // free the PDF once the pages already handed out are read; nobody reads the rest
+          for (let q = p; q <= n; q++) if (!done.has(seq + q)) left--;
+          if (!left) void task!.destroy();
+          return;
+        }
+        if (done.has(seq + p)) continue; // read before the tab closed
         yield { seq: seq + p, base: { ...base, page: p, pages: n }, pdf, release };
       }
     }
@@ -129,5 +158,6 @@ export class EngineService {
   private add(seq: number, r: Partial<StampRow> & Pick<StampRow, 'file' | 'path' | 'page' | 'pages' | 'status'>): void {
     const row: StampRow = { number: '', numberType: '', system: '', state: '', readFrom: '', note: '', newName: '', fields: {}, ...r, id: seq };
     this.rows.update((rows) => finalise([...rows, row].sort((a, b) => a.id - b.id)));
+    if (!this.saveTimer) this.saveTimer = window.setTimeout(() => { this.saveTimer = 0; saveBatch(this.rows(), this.inputs); }, 1000);
   }
 }
