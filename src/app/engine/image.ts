@@ -86,10 +86,11 @@ export function blur3(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedA
 
 /**
  * QR corner squares (finder patterns) on a grey page: dark-light-dark-light-dark runs in the ratio 1:1:3:1:1 along a
- * row, confirmed down the column through their middle. Returns how many distinct ones were seen. One pass over every
- * second row (~30 ms a page): used only to decide whether a page is worth the slow reading steps.
+ * row, confirmed down the column through their middle. Returns the largest set of matching ones: same module size
+ * (within 0.6-1.6x) and 10-200 modules apart, as a QR's three corners are. A lone match is a letter or an ink blot.
+ * One pass over every second row (~30 ms a page): used only to decide whether a page is worth the slow reading steps.
  */
-export function finderPatterns(g: Uint8ClampedArray, w: number, h: number): number {
+export function qrCorners(g: Uint8ClampedArray, w: number, h: number): number {
   const t = otsuThreshold(g), dark = (x: number, y: number) => g[y * w + x] <= t;
   // Module size if the five runs fit 1:1:3:1:1 (each within half a module, as zxing allows), else 0.
   const fits = (r: number[]) => {
@@ -123,5 +124,12 @@ export function finderPatterns(g: Uint8ClampedArray, w: number, h: number): numb
       len = 1;
     }
   }
-  return seen.length;
+  // ponytail: O(n^2) over the corner squares found; a page has a few dozen at most (a dense photo a few hundred).
+  let best = 0;
+  for (const a of seen) {
+    const partners = seen.filter((b) => b !== a && b.m / a.m > 0.6 && b.m / a.m < 1.6
+      && Math.hypot(b.x - a.x, b.y - a.y) >= 10 * a.m && Math.hypot(b.x - a.x, b.y - a.y) <= 200 * a.m).length;
+    best = Math.max(best, partners + 1);
+  }
+  return best;
 }
