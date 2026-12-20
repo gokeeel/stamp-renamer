@@ -27,9 +27,11 @@ export class App {
   protected readonly statusFilter = signal('');
   protected filterBy(status: string) {
     this.statusFilter.set(this.statusFilter() === status ? '' : status);
-    this.view.set('table'); // only the table filters
-    setTimeout(() => document.querySelector('app-stamp-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    setTimeout(() => document.querySelector('.details')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
+  /** The pages the card filter leaves: what Sheet view shows and what Export writes. */
+  protected readonly shownRows = computed(() => { const s = this.statusFilter(); return s ? this.rows().filter((r) => r.status === s) : this.rows(); });
+  protected readonly filterLabel = computed(() => this.tiles().find((t) => t.status && t.status === this.statusFilter())?.label ?? '');
   /** Memory use stops: green while it's light on RAM, violet in the middle, amber at the heavy end. */
   protected readonly memStops = [
     { n: 1, tag: '1p', label: 'Low', c: '#10b981', text: 'Low: 1 page at a time, about 0.7 GB, slowest' },
@@ -138,11 +140,12 @@ export class App {
   protected async export(kind: 'csv' | 'xlsx' | 'zip') {
     this.exportOpen.set(false);
     this.exporting.set(kind.toUpperCase());
-    const name = `${this.batchName()}-renamed-${new Date().toISOString().slice(0, 10)}`;
+    const rows = this.shownRows(), only = this.statusFilter() ? '-' + this.statusFilter().toLowerCase().replaceAll(' ', '-') : '';
+    const name = `${this.batchName()}-renamed${only}-${new Date().toISOString().slice(0, 10)}`;
     try {
-      if (kind === 'csv') download(new Blob([toCsv(this.rows())], { type: 'text/csv' }), `${name}.csv`);
-      if (kind === 'xlsx') download(await (await import('./export/xlsx')).toXlsx(this.rows()), `${name}.xlsx`);
-      if (kind === 'zip') download(await (await import('./export/zip')).toZip(this.rows(), this.engine.files), `${name}.zip`);
+      if (kind === 'csv') download(new Blob([toCsv(rows)], { type: 'text/csv' }), `${name}.csv`);
+      if (kind === 'xlsx') download(await (await import('./export/xlsx')).toXlsx(rows), `${name}.xlsx`);
+      if (kind === 'zip') download(await (await import('./export/zip')).toZip(rows, this.engine.files), `${name}.zip`);
     } finally {
       this.exporting.set('');
     }

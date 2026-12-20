@@ -85,10 +85,15 @@
 /* Count cards are filters: clickable, and the one in use is outlined in its colour. */
 button.tile { width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
   &:hover { transform: translateY(-1px); box-shadow: 0 4px 14px var(--shadow); }
-  &.zero:hover { opacity: .7; }
+  &:disabled { cursor: default; &:hover { transform: none; box-shadow: none; } }
   transition: opacity .3s, border-color .3s, transform .15s, box-shadow .15s;
   &.active { outline: 2px solid var(--tone, var(--theme-color)); outline-offset: 1px; opacity: 1; }
   &[data-tone=ok] { --tone: var(--status-completed-color); }
   &[data-tone=warn] { --tone: var(--status-progress-color); }
   &[data-tone=bad] { --tone: var(--status-rejected-color); }
+}
+
+.filter-chip { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .2rem .1rem .6rem; border-radius: 1rem; font-size: .75rem;
+  font-weight: 500; vertical-align: middle; background: var(--theme-color-faint-30); color: var(--theme-color);
+  button { border: 0; background: none; color: inherit; padding: 0 .15rem; line-height: 1; }
 }
