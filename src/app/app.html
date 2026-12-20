@@ -34,14 +34,28 @@
         <button class="btn btn-primary" (click)="folder.click()" [disabled]="progress().running"><i class="bx bx-folder-open"></i> Choose folder</button>
         <button class="btn btn-outline-primary" (click)="files.click()" [disabled]="progress().running"><i class="bx bx-file"></i> Choose files</button>
       </div>
-      <label class="small text-muted mt-3 d-block">Memory use
-        <select class="form-select form-select-sm d-inline-block w-auto ms-1" [value]="engine.lanes()"
-                (change)="engine.setLanes(+$any($event.target).value)" [disabled]="progress().running">
-          <option value="1">Low: 1 page at a time (about 0.7 GB, slowest)</option>
-          <option value="2">Normal: 2 pages at a time (about 1.3 GB)</option>
-          <option value="4">High: 4 pages at a time (about 2.1 GB, ~7% faster)</option>
-        </select>
-      </label>
+      @let stop = memStops[memAt()];
+      <div class="mem mt-3" [style.--c]="stop.c" [class.off]="progress().running">
+        <span class="small text-muted">Memory use</span>
+        <div class="track">
+          <div class="rail"><div class="fill" [style.width.%]="memAt() * 50"></div></div>
+          @for (s of memStops; track s.n; let i = $index) {
+            <span class="dot" [class.on]="i <= memAt()" [style.left.%]="i * 50"></span>
+          }
+          <div class="thumb" [style.left.%]="memAt() * 50"></div>
+          <!-- The real control: invisible on top, so mouse, keyboard and screen readers all use the browser's own slider. -->
+          <input type="range" min="0" max="2" step="1" [value]="memAt()" aria-label="Memory use"
+                 [attr.aria-valuetext]="stop.text" [disabled]="progress().running"
+                 (input)="engine.setLanes(memStops[+$any($event.target).value].n)" />
+        </div>
+        <div class="tags">
+          @for (s of memStops; track s.n; let i = $index) {
+            <button type="button" [class.on]="i === memAt()" [style.left.%]="i * 50" [disabled]="progress().running"
+                    (click)="engine.setLanes(s.n)" tabindex="-1">{{ s.tag }}</button>
+          }
+        </div>
+        <small class="hint">{{ stop.text }}</small>
+      </div>
       <input #folder type="file" webkitdirectory multiple hidden (change)="onPick(folder)" />
       <input #files type="file" accept="application/pdf,.pdf" multiple hidden (change)="onPick(files)" />
     </div>
