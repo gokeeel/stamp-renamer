@@ -45,7 +45,7 @@
 
 /* Memory use: a 3-stop track. The drawn thumb slides with a slight overshoot so it "snaps" onto each stop, and the
    colour moves green → violet → amber as memory climbs. The invisible range input on top does the real work. */
-.mem { display: inline-grid; grid-template-columns: auto 220px; column-gap: .9rem; row-gap: .15rem; align-items: center; text-align: left;
+.mem { display: inline-grid; grid-template-columns: 220px; row-gap: .15rem; text-align: center;
   .track { position: relative; height: 26px; margin: 0 11px; }
   .rail { position: absolute; left: 0; right: 0; top: 11px; height: 4px; border-radius: 4px; background: var(--theme-border-color); }
   .fill { height: 100%; border-radius: 4px; background: var(--c); transition: width .35s cubic-bezier(.34, 1.56, .64, 1), background-color .35s; }
@@ -56,10 +56,10 @@
     transition: left .35s cubic-bezier(.34, 1.56, .64, 1), border-color .35s, box-shadow .35s; }
   input { position: absolute; inset: 0 -11px; width: calc(100% + 22px); height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   input:focus-visible ~ .thumb, .track:has(input:focus-visible) .thumb { outline: 3px solid color-mix(in srgb, var(--c) 35%, transparent); outline-offset: 2px; }
-  .tags { grid-column: 2; position: relative; height: 1.2rem; margin: 0 11px; }
+  .tags { position: relative; height: 1.2rem; margin: 0 11px; }
   .tags button { position: absolute; transform: translateX(-50%); border: 0; background: none; padding: 0 .3rem; font-size: .72rem;
     color: var(--text-soft); &.on { color: var(--c); font-weight: 600; } }
-  .hint { grid-column: 2; color: var(--text-soft); font-size: .72rem; white-space: nowrap; }
+  .hint { color: var(--text-soft); font-size: .72rem; white-space: nowrap; }
   &.off { opacity: .55; input, button { cursor: not-allowed; } }
 }
 @media (prefers-reduced-motion: reduce) { .mem .fill, .mem .thumb, .mem .dot { transition: none; } }
