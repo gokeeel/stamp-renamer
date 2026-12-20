@@ -26,7 +26,7 @@ export class App {
   protected readonly memStops = [
     { n: 1, tag: '1p', c: '#10b981', text: 'Low: 1 page at a time, about 0.7 GB, slowest' },
     { n: 2, tag: '2p', c: '#8b5cf6', text: 'Normal: 2 pages at a time, about 1.3 GB' },
-    { n: 4, tag: '4p', c: '#f59e0b', text: 'High: 4 pages at a time, about 2.1 GB, ~7% faster' },
+    { n: 4, tag: '4p', c: '#f59e0b', text: 'High: 4 pages at a time, about 2.1 GB' },
   ];
   protected readonly memAt = computed(() => Math.max(0, this.memStops.findIndex((s) => s.n === this.engine.lanes())));
   /** Set before the app starts (main.ts); the toggle spreads the other theme from itself like ink. */
