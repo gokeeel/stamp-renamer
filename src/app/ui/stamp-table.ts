@@ -42,7 +42,7 @@ export interface NumberEdit { id: number; number: string }
               <td class="file mono" [title]="r.newName"><div class="c">{{ r.newName }}</div></td>
               <td class="actions"><div class="c">
                 @if (r.page) { <button class="act" (click)="open.emit(r)" title="Preview" [attr.aria-label]="'Preview page ' + r.page"><i class="bx bx-show"></i></button> }
-                @if (r.status !== 'Error') { <button class="act" (click)="startEdit(r)" title="Edit number" aria-label="Edit number"><i class="bx bx-edit-alt"></i></button> }
+                @if (r.status !== 'Error' || r.page) { <button class="act" (click)="startEdit(r)" title="Edit number" aria-label="Edit number"><i class="bx bx-edit-alt"></i></button> }
                 <button class="act del" (click)="remove(r)" title="Remove from list" aria-label="Remove row"><i class="bx bx-trash"></i></button>
               </div></td>
             </tr>

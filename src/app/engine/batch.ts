@@ -36,7 +36,7 @@ export function numberProblem(number: string, row: StampRow): string | null {
 
 /** A person corrects a number in Sheet view. finalise() afterwards re-checks duplicates and names. */
 export function editNumber(r: StampRow, value: string): StampRow {
-  if (r.status === 'Error') return r; // the file itself could not be read: nothing to rename
+  if (r.status === 'Error' && !r.page) return r; // the whole file would not open: no page to rename
   const number = value.trim();
   const problem = number ? numberProblem(number, r) : null;
   const status: Status = !number ? 'No stamp found' : problem ? 'Check' : 'Renamed';

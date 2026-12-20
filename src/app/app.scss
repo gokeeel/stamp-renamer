@@ -63,3 +63,21 @@
   &.off { opacity: .55; input, button { cursor: not-allowed; } }
 }
 @media (prefers-reduced-motion: reduce) { .mem .fill, .mem .thumb, .mem .dot { transition: none; } }
+
+/* Counts: a zero is quiet; a non-zero count gets its status colour on the border and icon. */
+.tile { transition: opacity .3s, border-color .3s;
+  > i { transition: color .3s; }
+  &.zero { opacity: .45; }
+  &:not(.zero)[data-tone=ok] { border-color: color-mix(in srgb, var(--status-completed-color) 45%, transparent); > i { color: var(--status-completed-color); } }
+  &:not(.zero)[data-tone=warn] { border-color: color-mix(in srgb, var(--status-progress-color) 55%, transparent); > i { color: var(--status-progress-color); } }
+  &:not(.zero)[data-tone=bad] { border-color: color-mix(in srgb, var(--status-rejected-color) 55%, transparent); > i { color: var(--status-rejected-color); } }
+}
+
+/* After a run: the drop area as one line. Still a drop target. */
+.slimbar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding: .5rem .9rem; border: 1px dashed var(--dropzone-border);
+  border-radius: .6rem; background: var(--theme-color-faint-10); font-size: .875rem;
+  > i { color: var(--theme-color); font-size: 1.2rem; }
+  .sep { color: var(--text-soft); }
+  .link { border: 0; background: none; padding: 0; color: var(--theme-color); text-decoration: underline dotted; text-underline-offset: 3px; }
+  &.over { border-color: var(--theme-color); background: var(--theme-color-faint-30); }
+}

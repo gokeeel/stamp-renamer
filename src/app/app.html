@@ -25,6 +25,19 @@
       </div>
     }
 
+    @if (collapsed()) {
+      <div class="slimbar mt-3" [class.over]="dragging()" (dragover)="$event.preventDefault(); dragging.set(true)"
+           (dragleave)="dragging.set(false)" (drop)="onDrop($event)">
+        <i class="bx bx-folder-open"></i>
+        <span><strong>{{ tiles()[0].value }}</strong> pages loaded</span><span class="sep">·</span>
+        <button class="link" (click)="dropOpen.set(true)" title="Change memory use">{{ memStops[memAt()].label }} ({{ memStops[memAt()].tag }})</button>
+        <span class="text-muted small ms-1 d-none d-md-inline">· drop files here to start a new batch</span>
+        <span class="ms-auto d-flex gap-2">
+          <button class="btn btn-sm btn-outline-primary" (click)="files.click()"><i class="bx bx-file"></i> New files</button>
+          <button class="btn btn-sm btn-outline-primary" (click)="folder.click()"><i class="bx bx-folder-open"></i> New folder</button>
+        </span>
+      </div>
+    } @else {
     <div class="dropzone mt-3" [class.over]="dragging()" (dragover)="$event.preventDefault(); dragging.set(true)"
          (dragleave)="dragging.set(false)" (drop)="onDrop($event)">
       <i class="bx bx-cloud-upload"></i>
@@ -34,8 +47,9 @@
         <button class="btn btn-primary" (click)="folder.click()" [disabled]="progress().running"><i class="bx bx-folder-open"></i> Choose folder</button>
         <button class="btn btn-outline-primary" (click)="files.click()" [disabled]="progress().running"><i class="bx bx-file"></i> Choose files</button>
       </div>
+    </div>
       @let stop = memStops[memAt()];
-      <div class="mem mt-3" [style.--c]="stop.c" [class.off]="progress().running">
+      <div class="mem mt-3 ms-1" [style.--c]="stop.c" [class.off]="progress().running">
         <span class="small text-muted">Memory use</span>
         <div class="track">
           <div class="rail"><div class="fill" [style.width.%]="memAt() * 50"></div></div>
@@ -56,10 +70,12 @@
         </div>
         <small class="hint">{{ stop.text }}</small>
       </div>
+      @if (rows().length && !progress().running) {
+        <button class="btn btn-link btn-sm p-0 mt-2 d-block" (click)="dropOpen.set(false)"><i class="bx bx-chevron-up"></i> Fold away</button>
+      }
+    }
       <input #folder type="file" webkitdirectory multiple hidden (change)="onPick(folder)" />
       <input #files type="file" accept="application/pdf,.pdf" multiple hidden (change)="onPick(files)" />
-    </div>
-
     @if (progress().running) {
       <div class="mt-3">
         <div class="d-flex justify-content-between small mb-1">
@@ -82,7 +98,7 @@
   @if (rows().length) {
     <section class="tiles mb-3">
       @for (t of tiles(); track t.label) {
-        <div class="tile card-doqfy"><div><div class="num"><app-odometer [value]="t.value" /></div><div class="lbl">{{ t.label }}</div></div><i class="bx {{ t.icon }}"></i></div>
+        <div class="tile card-doqfy" [class.zero]="!t.value" [attr.data-tone]="t.tone"><div><div class="num"><app-odometer [value]="t.value" /></div><div class="lbl">{{ t.label }}</div></div><i class="bx {{ t.icon }}"></i></div>
       }
     </section>
 
@@ -158,6 +174,7 @@
                  (keydown.enter)="reviewSave(reviewBox.value)" (keydown.escape)="closePreview()" aria-label="Stamp number" />
           <button class="btn btn-sm btn-primary" (click)="reviewSave(reviewBox.value)">Save &amp; next</button>
           <button class="btn btn-sm btn-outline-primary" (click)="reviewSave('', true)">Skip</button>
+          <button class="btn btn-sm btn-outline-danger" (click)="reviewRemove()" title="Remove this page from the batch, e.g. the second copy of a duplicate"><i class="bx bx-trash"></i></button>
         </div>
       </div>
     }

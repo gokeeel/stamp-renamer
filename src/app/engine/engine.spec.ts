@@ -82,9 +82,13 @@ describe('editNumber (a person corrects a number in Sheet view)', () => {
     const out = finalise([dup[0], editNumber(dup[1], 'R0B2026L598')]);
     expect(out.map((r) => r.status)).toEqual(['Renamed', 'Renamed']);
   });
-  it('an Error row (unreadable file) cannot be given a number', () => {
-    const r = row({ status: 'Error', note: 'Password-protected PDF' });
+  it('an Error row for a whole file that would not open (page 0) cannot be given a number', () => {
+    const r = row({ status: 'Error', page: 0, note: 'Password-protected PDF' });
     expect(editNumber(r, 'IN-KA15673950072278V')).toBe(r);
+  });
+  it('an Error page whose reading crashed can be given a number in review: a person read it off the page', () => {
+    const r = row({ status: 'Error', page: 3, note: 'Page could not be read: x' });
+    expect(editNumber(r, 'IN-KA15673950072278V')).toMatchObject({ status: 'Renamed', number: 'IN-KA15673950072278V', readFrom: 'Edited' });
   });
 });
 

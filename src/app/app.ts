@@ -24,9 +24,9 @@ export class App {
   protected readonly view = signal<'table' | 'sheet'>('table');
   /** Memory use stops: green while it's light on RAM, violet in the middle, amber at the heavy end. */
   protected readonly memStops = [
-    { n: 1, tag: '1p', c: '#10b981', text: 'Low: 1 page at a time, about 0.7 GB, slowest' },
-    { n: 2, tag: '2p', c: '#8b5cf6', text: 'Normal: 2 pages at a time, about 1.3 GB' },
-    { n: 4, tag: '4p', c: '#f59e0b', text: 'High: 4 pages at a time, about 2.1 GB' },
+    { n: 1, tag: '1p', label: 'Low', c: '#10b981', text: 'Low: 1 page at a time, about 0.7 GB, slowest' },
+    { n: 2, tag: '2p', label: 'Normal', c: '#8b5cf6', text: 'Normal: 2 pages at a time, about 1.3 GB' },
+    { n: 4, tag: '4p', label: 'High', c: '#f59e0b', text: 'High: 4 pages at a time, about 2.1 GB' },
   ];
   protected readonly memAt = computed(() => Math.max(0, this.memStops.findIndex((s) => s.n === this.engine.lanes())));
   /** Set before the app starts (main.ts); the toggle spreads the other theme from itself like ink. */
@@ -47,7 +47,11 @@ export class App {
   /** Review mode: the pages that need a person, fixed when it starts so a corrected page does not shift the list. */
   protected readonly review = signal<number[]>([]);
   protected readonly reviewAt = signal(0);
-  protected readonly toReview = computed(() => this.rows().filter((r) => r.status === 'Check' || r.status === 'No stamp found'));
+  /** Every page a person should look at: anything not cleanly renamed (Check, Duplicate, No stamp found, Error). */
+  protected readonly toReview = computed(() => this.rows().filter((r) => r.status !== 'Renamed'));
+  /** After a run the drop area folds into one line, so the counts and the table sit higher; reopened on request. */
+  protected readonly dropOpen = signal(false);
+  protected readonly collapsed = computed(() => !!this.rows().length && !this.progress().running && !this.dropOpen());
   /** The vendor's list (any PDF, Excel, CSV or text file); compared live with the scanned numbers. Kept only in this page. */
   protected readonly vendorList = signal<{ name: string; text: string } | null>(null);
   protected readonly vendorError = signal('');
@@ -61,12 +65,12 @@ export class App {
   protected readonly tiles = computed(() => {
     const rows = this.rows(), n = (s: string) => rows.filter((r) => r.status === s).length;
     return [
-      { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file' },
-      { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle' },
-      { label: 'Duplicates', value: n('Duplicate'), icon: 'bx-copy' },
-      { label: 'To check', value: n('Check'), icon: 'bx-error' },
-      { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt' },
-      { label: 'Errors', value: n('Error'), icon: 'bx-x-circle' },
+      { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file', tone: '' },
+      { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle', tone: 'ok' },
+      { label: 'Duplicates', value: n('Duplicate'), icon: 'bx-copy', tone: 'warn' },
+      { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn' },
+      { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn' },
+      { label: 'Errors', value: n('Error'), icon: 'bx-x-circle', tone: 'bad' },
     ];
   });
   protected readonly elapsed = computed(() => {
@@ -106,6 +110,7 @@ export class App {
   }
 
   private start(inputs: InputFile[], ask: boolean) {
+    this.dropOpen.set(false);
     const files = inputs.filter((i) => !isClutter(i.path)).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
     if (!files.length || this.progress().running) return;
     if (ask && !confirm(`Read ${files.length} file${files.length > 1 ? 's' : ''} on this computer? Nothing is uploaded.`)) return;
@@ -139,6 +144,13 @@ export class App {
     const r = this.preview(), v = value.trim();
     if (r && !skip && v && v !== r.number) this.editNumber({ id: r.id, number: v });
     else if (r && !skip && v) this.engine.edit(r.id, confirmNumber);
+    this.goTo(this.reviewAt() + 1);
+  }
+
+  /** In review: drop this page from the batch (e.g. the second copy of a duplicate) and go on. */
+  protected reviewRemove() {
+    const r = this.preview();
+    if (r) this.engine.remove(r.id);
     this.goTo(this.reviewAt() + 1);
   }
 
