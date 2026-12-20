@@ -4,13 +4,14 @@ import { EngineService, InputFile } from './engine/engine.service';
 import { confirmNumber, editNumber, StampRow } from './engine/batch';
 import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
+import { Odometer } from './ui/odometer';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
 import { fileText, vendorCheck } from './engine/vendor';
 
 @Component({
   selector: 'app-root',
-  imports: [StampTable, SheetView, DatePipe],
+  imports: [StampTable, SheetView, DatePipe, Odometer],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

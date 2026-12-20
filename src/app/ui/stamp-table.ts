@@ -24,27 +24,27 @@ export interface NumberEdit { id: number; number: string }
           <th>File</th><th>Page</th><th>Read from</th><th>Status</th><th>New name</th><th></th></tr></thead>
         <tbody>
           @for (r of shown(); track r.id) {
-            <tr>
-              <td class="text-muted">{{ r.id }}</td>
-              <td class="mono" [class.edited]="r.readFrom === 'Edited'">
+            <tr animate.leave="row-leave">
+              <td class="text-muted"><div class="c">{{ r.id }}</div></td>
+              <td class="mono" [class.edited]="r.readFrom === 'Edited'"><div class="c">
                 @if (editing() === r.id) {
                   <input #box class="form-control form-control-sm mono" [value]="r.number" (keydown.enter)="save(r, box.value)"
                          (keydown.escape)="editing.set(0)" (blur)="save(r, box.value)" aria-label="Stamp number" />
                 } @else { {{ r.number || '—' }} }
-              </td>
-              <td>{{ r.numberType }}</td><td>{{ r.system }}</td><td>{{ r.state }}</td>
-              <td>{{ r.fields['stamp_duty'] }}</td><td class="nowrap">{{ r.fields['issued'] }}</td>
-              <td class="file" [title]="r.path">{{ r.path }}</td>
-              <td>{{ r.page || '' }}@if (r.pages > 1) {<span class="text-muted">/{{ r.pages }}</span>}</td>
-              <td>{{ r.readFrom }}</td>
-              <td><span class="badge-status badge-{{ r.status.replaceAll(' ', '-') }}" [title]="r.note">{{ r.status }}</span>
-                @if (r.note) { <div class="note">{{ r.note }}</div> }</td>
-              <td class="file mono" [title]="r.newName">{{ r.newName }}</td>
-              <td class="actions">
+              </div></td>
+              <td><div class="c">{{ r.numberType }}</div></td><td><div class="c">{{ r.system }}</div></td><td><div class="c">{{ r.state }}</div></td>
+              <td><div class="c">{{ r.fields['stamp_duty'] }}</div></td><td class="nowrap"><div class="c">{{ r.fields['issued'] }}</div></td>
+              <td class="file" [title]="r.path"><div class="c">{{ r.path }}</div></td>
+              <td><div class="c">{{ r.page || '' }}@if (r.pages > 1) {<span class="text-muted">/{{ r.pages }}</span>}</div></td>
+              <td><div class="c">{{ r.readFrom }}</div></td>
+              <td><div class="c"><span class="badge-status badge-{{ r.status.replaceAll(' ', '-') }}" [title]="r.note">{{ r.status }}</span>
+                @if (r.note) { <div class="note">{{ r.note }}</div> }</div></td>
+              <td class="file mono" [title]="r.newName"><div class="c">{{ r.newName }}</div></td>
+              <td class="actions"><div class="c">
                 @if (r.page) { <button class="act" (click)="open.emit(r)" title="Preview" [attr.aria-label]="'Preview page ' + r.page"><i class="bx bx-show"></i></button> }
                 @if (r.status !== 'Error') { <button class="act" (click)="startEdit(r)" title="Edit number" aria-label="Edit number"><i class="bx bx-edit-alt"></i></button> }
                 <button class="act del" (click)="remove(r)" title="Remove from list" aria-label="Remove row"><i class="bx bx-trash"></i></button>
-              </td>
+              </div></td>
             </tr>
           }
         </tbody>
@@ -65,7 +65,16 @@ export interface NumberEdit { id: number; number: string }
     .act { border: 0; background: none; color: var(--theme-color); font-size: 1.15rem; padding: 0 .15rem; }
     .act.del { color: var(--status-rejected-color); }
     .edited { background: #fff8c5; }
-    td input { min-width: 190px; }`,
+    td input { min-width: 190px; }
+    .file .c { overflow: hidden; text-overflow: ellipsis; }
+    /* Delete: the row fades, then folds to nothing, and the rows below slide up into the gap. */
+    tr.row-leave { animation: fold-row .35s ease-in forwards; } /* Angular keeps the row until this one ends */
+    tr.row-leave td { animation: fold-cell .35s ease-in forwards; }
+    tr.row-leave .c { interpolate-size: allow-keywords; overflow: hidden; animation: fold-content .35s ease-in forwards; }
+    @keyframes fold-row { to { opacity: 0; } }
+    @keyframes fold-cell { 40% { opacity: 0; } to { opacity: 0; padding-block: 0; border-bottom-width: 0; } }
+    @keyframes fold-content { from { height: auto; } 40% { opacity: 0; } to { height: 0; opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { tr.row-leave, tr.row-leave td, tr.row-leave .c { animation-duration: 1ms; } }`,
 })
 export class StampTable {
   readonly rows = input.required<StampRow[]>();
