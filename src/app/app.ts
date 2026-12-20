@@ -140,8 +140,9 @@ export class App {
   protected async export(kind: 'csv' | 'xlsx' | 'zip') {
     this.exportOpen.set(false);
     this.exporting.set(kind.toUpperCase());
-    const rows = this.shownRows(), only = this.statusFilter() ? '-' + this.statusFilter().toLowerCase().replaceAll(' ', '-') : '';
-    const name = `${this.batchName()}-renamed${only}-${new Date().toISOString().slice(0, 10)}`;
+    // e.g. "Scans 12 Dec - stamp list - 2026-12-20", or "… - duplicate only - …" when a card filter is on
+    const rows = this.shownRows(), only = this.statusFilter() ? ` - ${this.statusFilter().toLowerCase()} only` : '';
+    const name = `${this.batchName()} - stamp list${only} - ${new Date().toISOString().slice(0, 10)}`;
     try {
       if (kind === 'csv') download(new Blob([toCsv(rows)], { type: 'text/csv' }), `${name}.csv`);
       if (kind === 'xlsx') download(await (await import('./export/xlsx')).toXlsx(rows), `${name}.xlsx`);

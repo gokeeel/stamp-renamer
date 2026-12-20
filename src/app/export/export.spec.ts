@@ -1,6 +1,7 @@
 import { PDFDocument } from 'pdf-lib';
 import { unzipSync, strFromU8 } from 'fflate';
 import { toCsv } from './csv';
+import { columns } from './columns';
 import { toZip } from './zip';
 import { StampRow } from '../engine/batch';
 
@@ -14,15 +15,15 @@ describe('toCsv', () => {
     const csv = toCsv([row({ number: 'N1', fields: { first_party: 'A, "B"\nC' } }), row({ number: 'N2', fields: { grn: '9' } })]);
     expect(csv.startsWith('\uFEFF')).toBe(true);
     const header = csv.slice(1).split('\r\n')[0];
-    expect(header).toContain('first_party');
-    expect(header).toContain('grn');
-    expect(csv).toContain('"A, ""B""\nC"');
+    expect(header).toContain('First party');
+    expect(header).toContain('GRN');
+    expect(csv).toContain('"A, ""B"" C"');
   });
   it('neutralises spreadsheet formulas coming from document text', () => {
     expect(toCsv([row({ fields: { first_party: '=HYPERLINK("x")' } })])).toContain(`"'=HYPERLINK(""x"")"`);
-    expect(toCsv([row({ fields: { a: '-2+3+cmd|x' } })])).toContain(`"'-2+3+cmd|x"`);
-    expect(toCsv([row({ fields: { a: '＝1+1' } })])).toContain(`"'＝1+1"`);
-    expect(toCsv([row({ fields: { a: '-120' } })])).toContain(',-120');
+    expect(toCsv([row({ fields: { first_party: '-2+3+cmd|x' } })])).toContain(`"'-2+3+cmd|x"`);
+    expect(toCsv([row({ fields: { first_party: '＝1+1' } })])).toContain(`"'＝1+1"`);
+    expect(toCsv([row({ fields: { stamp_duty: '-120' } })])).toContain(',-120');
   });
 });
 
@@ -49,5 +50,25 @@ describe('toZip', () => {
                   row({ file: '1.pdf', path: 'b/1.pdf', pages: 1, status: 'No stamp found', newName: 'check/1_p1.pdf' })];
     const zip = unzipSync(new Uint8Array(await (await toZip(rows, files)).arrayBuffer()));
     expect(Object.keys(zip).filter((k) => k.startsWith('check/')).sort()).toEqual(['check/1_p1 (2).pdf', 'check/1_p1.pdf']);
+  });
+});
+
+describe('columns (the stamp list layout)', () => {
+  const kerala = row({ number: '202425000001069435', fields: { 'e-Stamp Serial Number': '202425000001069435', 'First Party Name': 'PRINCIPAL',
+    'Second Party Name': 'COPIOUS', 'Amount of Stamp Paper Purchased in Numeral': '100', first_party: 'PRINCIPAL', second_party: 'COPIOUS',
+    stamp_duty: '100', 'Govt. Reference No.(GRN)': 'KL0346', 'Verification Code': '564654199V' } });
+  const shcil = row({ number: 'IN-DL75129378853559Q', fields: { certificate_no: 'IN-DL75129378853559Q', consideration_price: '0\n(Zero)', issued: '12-Jan-2018', account_reference: 'IMPACC' } });
+  const cols = columns([kerala, shcil]), heads = cols.map((c) => c.header), cell = (r: typeof kerala, h: string) => cols.find((c) => c.header === h)!.value(r);
+
+  it('shows the common details once, in plain words, whichever stamp system they came from', () => {
+    expect(heads).toEqual(expect.arrayContaining(['Issued', 'Stamp duty', 'First party', 'Second party', 'GRN']));
+    expect(cell(kerala, 'First party')).toBe('PRINCIPAL');
+    expect(cell(kerala, 'GRN')).toBe('KL0346');
+    expect(heads).not.toEqual(expect.arrayContaining(['First Party Name', 'first_party', 'stamp_duty', 'certificate_no', 'e-Stamp Serial Number']));
+  });
+  it('keeps every other detail in one "Other details" column, readable and one line', () => {
+    expect(heads.at(-1)).toBe('Other details');
+    expect(cell(shcil, 'Other details')).toBe('Account reference: IMPACC; Consideration price: 0 (Zero)');
+    expect(cell(kerala, 'Other details')).toBe('Verification Code: 564654199V');
   });
 });
