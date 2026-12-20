@@ -34,10 +34,13 @@ export function numberProblem(number: string, row: StampRow): string | null {
   return null;
 }
 
+/** Stamp numbers are capital letters, digits and hyphens (IN-KA…, BR…, R0272026H2211): anything else is a typing slip. */
+export const cleanNumber = (v: string) => v.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+
 /** A person corrects a number in Sheet view. finalise() afterwards re-checks duplicates and names. */
 export function editNumber(r: StampRow, value: string): StampRow {
   if (r.status === 'Error' && !r.page) return r; // the whole file would not open: no page to rename
-  const number = value.trim();
+  const number = cleanNumber(value);
   const problem = number ? numberProblem(number, r) : null;
   const status: Status = !number ? 'No stamp found' : problem ? 'Check' : 'Renamed';
   return { ...r, number, status, readFrom: 'Edited', note: ['Edited by hand', problem].filter(Boolean).join(': ') };

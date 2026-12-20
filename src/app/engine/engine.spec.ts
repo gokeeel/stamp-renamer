@@ -82,6 +82,9 @@ describe('editNumber (a person corrects a number in Sheet view)', () => {
     const out = finalise([dup[0], editNumber(dup[1], 'R0B2026L598')]);
     expect(out.map((r) => r.status)).toEqual(['Renamed', 'Renamed']);
   });
+  it('keeps only capital letters, digits and hyphens: lower case is raised, spaces and stray marks dropped', () => {
+    expect(editNumber(row({}), ' in-ka 1567395007/2278v. ').number).toBe('IN-KA15673950072278V');
+  });
   it('an Error row for a whole file that would not open (page 0) cannot be given a number', () => {
     const r = row({ status: 'Error', page: 0, note: 'Password-protected PDF' });
     expect(editNumber(r, 'IN-KA15673950072278V')).toBe(r);

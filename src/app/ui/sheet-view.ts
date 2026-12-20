@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import { StampRow } from '../engine/batch';
+import { RubberBand } from './rubber-band';
 import { columns } from '../export/columns';
 
 const letter = (i: number): string => (i >= 26 ? letter(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + (i % 26));
@@ -7,10 +8,11 @@ const letter = (i: number): string => (i >= 26 ? letter(Math.floor(i / 26) - 1) 
 /** Read-only spreadsheet view: every column the XLSX has, with A/B/C and 1/2/3 headers like Excel. */
 @Component({
   selector: 'app-sheet-view',
+  imports: [RubberBand],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="fx"><span class="ref">{{ ref() }}</span><span class="val">{{ value() }}</span></div>
-    <div class="grid">
+    <div class="grid" rubberBand>
       <table>
         <thead>
           <tr><th class="corner"></th>@for (c of cols(); track $index) { <th>{{ letters[$index] }}</th> }</tr>

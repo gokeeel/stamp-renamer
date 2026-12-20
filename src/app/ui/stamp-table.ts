@@ -1,10 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import { StampRow } from '../engine/batch';
+import { RubberBand } from './rubber-band';
 
 export interface NumberEdit { id: number; number: string }
 
 @Component({
   selector: 'app-stamp-table',
+  imports: [RubberBand],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="filters d-flex gap-2 flex-wrap mb-2">
@@ -18,7 +20,7 @@ export interface NumberEdit { id: number; number: string }
         <input class="form-control" placeholder="Search number or file" (input)="q.set(sel($event))" aria-label="Search" /></div>
       <span class="ms-auto small text-muted align-self-center">{{ shown().length }} of {{ rows().length }} rows</span>
     </div>
-    <div class="wrap">
+    <div class="wrap" rubberBand>
       <table class="table table-hover align-middle mb-0">
         <thead><tr><th>#</th><th>Number</th><th>Type</th><th>System</th><th>State</th><th>Duty</th><th>Issued</th>
           <th>File</th><th>Page</th><th>Read from</th><th>Status</th><th>New name</th><th></th></tr></thead>

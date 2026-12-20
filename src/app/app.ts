@@ -1,10 +1,11 @@
 import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, ElementRef, HostListener, inject, signal, viewChild } from '@angular/core';
 import { EngineService, InputFile } from './engine/engine.service';
-import { confirmNumber, editNumber, StampRow } from './engine/batch';
+import { cleanNumber, confirmNumber, editNumber, StampRow } from './engine/batch';
 import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
 import { Odometer } from './ui/odometer';
+import { RubberBand } from './ui/rubber-band';
 import { Theme, wipeTo } from './ui/theme';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
@@ -12,7 +13,7 @@ import { fileText, vendorCheck } from './engine/vendor';
 
 @Component({
   selector: 'app-root',
-  imports: [StampTable, SheetView, DatePipe, Odometer],
+  imports: [StampTable, SheetView, DatePipe, Odometer, RubberBand],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -93,7 +94,13 @@ export class App {
 
   /** A click outside the Export menu closes it; so does Escape. */
   @HostListener('document:click', ['$event'])
-  protected closeMenu(e: MouseEvent) { if (!this.exportBox()?.nativeElement.contains(e.target as Node)) this.exportOpen.set(false); }
+  protected closeMenu(e: MouseEvent) {
+    if (!this.exportBox()?.nativeElement.contains(e.target as Node)) this.exportOpen.set(false);
+    // Every button pulses once when pressed, so the choice visibly registers.
+    const b = (e.target as Element).closest?.('.btn') as HTMLElement | null;
+    if (b) { b.classList.remove('pulse'); void b.offsetWidth; b.classList.add('pulse'); b.addEventListener('animationend', () => b.classList.remove('pulse'), { once: true }); }
+  }
+  protected readonly cleanNumber = cleanNumber;
   @HostListener('document:keydown.escape')
   protected closeOnEscape() { this.exportOpen.set(false); }
 
@@ -161,7 +168,9 @@ export class App {
     if (!r) return this.closePreview(); // past the last page (or it was removed): review done
     this.reviewAt.set(at);
     void this.showPreview(r);
-    setTimeout(() => this.reviewBox()?.nativeElement.select());
+    // Write this page's number into the box every time: a [value] binding skips the update when two pages in a row
+    // have the same number (e.g. both empty), and the last page's typing would then be saved onto this one.
+    setTimeout(() => { const box = this.reviewBox()?.nativeElement; if (box) { box.value = r.number; box.select(); } });
   }
 
   protected async pickVendor(input: HTMLInputElement) {
