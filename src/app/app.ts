@@ -23,6 +23,13 @@ export class App {
   protected readonly rows = this.engine.rows;
   protected readonly progress = this.engine.progress;
   protected readonly view = signal<'table' | 'sheet'>('table');
+  /** The table's status filter; a count card sets it (clicking the same card again, or Pages read, shows all). */
+  protected readonly statusFilter = signal('');
+  protected filterBy(status: string) {
+    this.statusFilter.set(this.statusFilter() === status ? '' : status);
+    this.view.set('table'); // only the table filters
+    setTimeout(() => document.querySelector('app-stamp-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
   /** Memory use stops: green while it's light on RAM, violet in the middle, amber at the heavy end. */
   protected readonly memStops = [
     { n: 1, tag: '1p', label: 'Low', c: '#10b981', text: 'Low: 1 page at a time, about 0.7 GB, slowest' },
@@ -66,12 +73,12 @@ export class App {
   protected readonly tiles = computed(() => {
     const rows = this.rows(), n = (s: string) => rows.filter((r) => r.status === s).length;
     return [
-      { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file', tone: '' },
-      { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle', tone: 'ok' },
-      { label: 'Duplicates', value: n('Duplicate'), icon: 'bx-copy', tone: 'warn' },
-      { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn' },
-      { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn' },
-      { label: 'Errors', value: n('Error'), icon: 'bx-x-circle', tone: 'bad' },
+      { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file', tone: '', status: '' },
+      { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle', tone: 'ok', status: 'Renamed' },
+      { label: 'Duplicates', value: n('Duplicate'), icon: 'bx-copy', tone: 'warn', status: 'Duplicate' },
+      { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn', status: 'Check' },
+      { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn', status: 'No stamp found' },
+      { label: 'Errors', value: n('Error'), icon: 'bx-x-circle', tone: 'bad', status: 'Error' },
     ];
   });
   protected readonly elapsed = computed(() => {

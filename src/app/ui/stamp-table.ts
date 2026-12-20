@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, model, output, signal } from '@angular/core';
 import { StampRow } from '../engine/batch';
 import { RubberBand } from './rubber-band';
 
@@ -13,7 +13,7 @@ export interface NumberEdit { id: number; number: string }
       <select class="form-select" (change)="state.set(sel($event))" aria-label="Filter by state">
         <option value="">All states</option>@for (s of states(); track s) { <option [value]="s">{{ s }}</option> }</select>
       <select class="form-select" (change)="status.set(sel($event))" aria-label="Filter by status">
-        <option value="">All statuses</option>@for (s of statuses; track s) { <option [value]="s">{{ s }}</option> }</select>
+        <option value="" [selected]="!status()">All statuses</option>@for (s of statuses; track s) { <option [value]="s" [selected]="s === status()">{{ s }}</option> }</select>
       <select class="form-select" (change)="from.set(sel($event))" aria-label="Filter by source">
         <option value="">Read from: any</option>@for (s of sources(); track s) { <option [value]="s">{{ s }}</option> }</select>
       <div class="search"><i class="bx bx-search"></i>
@@ -87,7 +87,8 @@ export class StampTable {
   protected readonly editing = signal(0);
   protected readonly statuses = ['Renamed', 'Duplicate', 'Check', 'No stamp found', 'Error'];
   protected readonly state = signal('');
-  protected readonly status = signal('');
+  /** Shared with the page, so clicking a count card filters the table (and the dropdown follows). */
+  readonly status = model('');
   protected readonly from = signal('');
   protected readonly q = signal('');
   protected readonly states = computed(() => [...new Set(this.rows().map((r) => r.state).filter(Boolean))].sort());

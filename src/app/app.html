@@ -98,7 +98,9 @@
   @if (rows().length) {
     <section class="tiles mb-3">
       @for (t of tiles(); track t.label) {
-        <div class="tile card-doqfy" [class.zero]="!t.value" [attr.data-tone]="t.tone"><div><div class="num"><app-odometer [value]="t.value" /></div><div class="lbl">{{ t.label }}</div></div><i class="bx {{ t.icon }}"></i></div>
+        <button type="button" class="tile card-doqfy" [class.zero]="!t.value" [class.active]="!!t.status && statusFilter() === t.status" [attr.data-tone]="t.tone"
+                [attr.aria-pressed]="!!t.status && statusFilter() === t.status" [title]="t.status ? 'Show only ' + t.label : 'Show all pages'" (click)="filterBy(t.status)">
+          <div><div class="num"><app-odometer [value]="t.value" /></div><div class="lbl">{{ t.label }}</div></div><i class="bx {{ t.icon }}"></i></button>
       }
     </section>
 
@@ -154,7 +156,7 @@
         }
       }
       @if (view() === 'table') {
-        <app-stamp-table [rows]="rows()" (open)="showPreview($event)" (edited)="editNumber($event)" (removed)="engine.remove($event)" />
+        <app-stamp-table [rows]="rows()" [(status)]="statusFilter" (open)="showPreview($event)" (edited)="editNumber($event)" (removed)="engine.remove($event)" />
       } @else { <app-sheet-view [rows]="rows()" /> }
     </section>
   }
