@@ -27,15 +27,15 @@ const letter = (i: number): string => (i >= 26 ? letter(Math.floor(i / 26) - 1) 
       </table>
     </div>`,
   styles: `
-    .fx { display: flex; border: 1px solid #d0d7de; border-bottom: 0; font-size: .8rem; font-family: Consolas, monospace;
-      .ref { width: 70px; padding: .3rem .5rem; border-right: 1px solid #d0d7de; background: #f6f8fa; } .val { padding: .3rem .6rem; white-space: pre; overflow: hidden; } }
-    .grid { max-height: 62vh; overflow: auto; border: 1px solid #d0d7de; }
+    .fx { display: flex; border: 1px solid var(--grid-line); border-bottom: 0; font-size: .8rem; font-family: Consolas, monospace;
+      .ref { width: 70px; padding: .3rem .5rem; border-right: 1px solid var(--grid-line); background: var(--grid-head); } .val { padding: .3rem .6rem; white-space: pre; overflow: hidden; } }
+    .grid { max-height: 62vh; overflow: auto; border: 1px solid var(--grid-line); }
     table { border-collapse: collapse; font-size: .78rem; }
-    th, td { border: 1px solid #e1e4e8; padding: .2rem .5rem; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
-    thead th { position: sticky; top: 0; background: #f3f3f3; font-weight: 500; color: #555; text-align: center; z-index: 2; }
+    th, td { border: 1px solid var(--grid-line); padding: .2rem .5rem; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+    thead th { position: sticky; top: 0; background: var(--grid-head); font-weight: 500; color: var(--text-soft); text-align: center; z-index: 2; }
     thead tr:nth-child(2) td { position: sticky; top: 25px; z-index: 2; }
     .hd { background: #612E86; color: #fff; font-weight: 600; }
-    .rn { position: sticky; left: 0; background: #f3f3f3; color: #666; font-weight: 400; min-width: 42px; text-align: center; z-index: 1; }
+    .rn { position: sticky; left: 0; background: var(--grid-head); color: var(--text-soft); font-weight: 400; min-width: 42px; text-align: center; z-index: 1; }
     .corner { left: 0; z-index: 3; }
     td { cursor: cell; user-select: text; }
     td.sel { outline: 2px solid #1a7f37; outline-offset: -2px; }`,

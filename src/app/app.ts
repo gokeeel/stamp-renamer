@@ -5,6 +5,7 @@ import { confirmNumber, editNumber, StampRow } from './engine/batch';
 import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
 import { Odometer } from './ui/odometer';
+import { Theme, wipeTo } from './ui/theme';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
 import { fileText, vendorCheck } from './engine/vendor';
@@ -21,6 +22,13 @@ export class App {
   protected readonly rows = this.engine.rows;
   protected readonly progress = this.engine.progress;
   protected readonly view = signal<'table' | 'sheet'>('table');
+  /** Set before the app starts (main.ts); the toggle spreads the other theme from itself like ink. */
+  protected readonly theme = signal<Theme>(document.documentElement.dataset['bsTheme'] === 'dark' ? 'dark' : 'light');
+  protected toggleTheme(e: MouseEvent) {
+    const next: Theme = this.theme() === 'dark' ? 'light' : 'dark', b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    wipeTo(next, b.left + b.width / 2, b.top + b.height / 2);
+    this.theme.set(next);
+  }
   protected readonly exportOpen = signal(false);
   protected readonly exporting = signal('');
   protected readonly dragging = signal(false);

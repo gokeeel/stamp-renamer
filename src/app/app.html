@@ -1,6 +1,10 @@
 <header class="topbar">
-  <img class="brand" src="/logo.svg" alt="Doqfy" />
+  <img class="brand" [src]="theme() === 'dark' ? '/logo-dark.svg' : '/logo.svg'" alt="Doqfy" />
   <nav><span class="active">Stamp Renamer</span></nav>
+  <button class="theme-toggle ms-auto" (click)="toggleTheme($event)" role="switch" [attr.aria-checked]="theme() === 'dark'"
+          [title]="theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Dark mode">
+    <i class="bx" [class.bx-moon]="theme() === 'light'" [class.bx-sun]="theme() === 'dark'"></i>
+  </button>
 </header>
 
 <main class="container-fluid px-4 py-3">

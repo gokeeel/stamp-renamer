@@ -52,7 +52,7 @@ export interface NumberEdit { id: number; number: string }
     </div>`,
   styles: `
     .filters .form-select { width: auto; min-width: 150px; }
-    .search { position: relative; i { position: absolute; left: .6rem; top: .55rem; color: #999; } input { padding-left: 1.9rem; width: 230px; } }
+    .search { position: relative; i { position: absolute; left: .6rem; top: .55rem; color: var(--text-soft); } input { padding-left: 1.9rem; width: 230px; } }
     .wrap { max-height: 62vh; overflow: auto; border-radius: .6rem; border: 1px solid var(--theme-border-color); }
     thead th { position: sticky; top: 0; background: var(--theme-color-faint-30); font-weight: 500; font-size: .8rem; white-space: nowrap; z-index: 1;
       border-bottom: 1px solid var(--theme-color); }
@@ -60,11 +60,11 @@ export interface NumberEdit { id: number; number: string }
     .mono { font-family: Consolas, monospace; font-size: .78rem; }
     .file { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .nowrap { white-space: nowrap; }
-    .note { font-size: .68rem; color: #777; max-width: 220px; }
+    .note { font-size: .68rem; color: var(--text-soft); max-width: 220px; }
     .actions { white-space: nowrap; }
     .act { border: 0; background: none; color: var(--theme-color); font-size: 1.15rem; padding: 0 .15rem; }
     .act.del { color: var(--status-rejected-color); }
-    .edited { background: #fff8c5; }
+    .edited { background: var(--edited-bg); }
     td input { min-width: 190px; }
     .file .c { overflow: hidden; text-overflow: ellipsis; }
     /* Delete: the row fades, then folds to nothing, and the rows below slide up into the gap. */

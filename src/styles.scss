@@ -18,7 +18,48 @@
   --bs-primary: var(--theme-color);
   --bs-primary-rgb: 97, 46, 134;
   --bs-link-color: var(--theme-color);
+  /* Surfaces and lines used by the portal's own styles (so dark mode can swap them in one place). */
+  --surface: #fff;
+  --surface-2: #fbfafd;
+  --text-soft: #6b6b6b;
+  --grid-line: #d0d7de;
+  --grid-head: #f3f3f3;
+  --edited-bg: #fff8c5;
+  --dropzone-border: #d6c8e0;
+  --shadow: rgba(0, 0, 0, .08);
 }
+
+/* Dark: the same tokens, night colours. Purple is lifted so text and icons on dark stay readable; status colours
+   are brighter for the same reason. :root[...] outranks the :root above and Bootstrap's own dark block. */
+:root[data-bs-theme=dark] {
+  --theme-color: #9b6bc6;
+  --theme-color-dark: #7d4fa6;
+  --theme-color-faint-10: rgba(155, 107, 198, 0.10);
+  --theme-color-faint-30: #2d2438;
+  --theme-color-faint-50: #3d2f4d;
+  --theme-border-color: #332c3d;
+  --theme-bg-light: #141118;
+  --status-completed-bg: rgba(76, 201, 63, 0.14);  --status-completed-color: #5fd451;
+  --status-progress-bg: rgba(255, 179, 71, 0.14);  --status-progress-color: #ffb347;
+  --status-rejected-bg: rgba(255, 122, 82, 0.15);  --status-rejected-color: #ff8a66;
+  --status-muted-bg: #2a2731;                      --status-muted-color: #aaa3b5;
+  --bs-body-color: #e8e3ee;
+  --bs-body-bg: var(--theme-bg-light);
+  --bs-primary-rgb: 155, 107, 198;
+  --bs-secondary-color: #a8a1b2;
+  --surface: #1d1922;
+  --surface-2: #231e2a;
+  --text-soft: #a8a1b2;
+  --grid-line: #3a3344;
+  --grid-head: #2a2531;
+  --edited-bg: #4a4220;
+  --dropzone-border: #4a3d5a;
+  --shadow: rgba(0, 0, 0, .45);
+  color-scheme: dark;
+}
+
+/* Theme switch: no cross-fade; the new theme is revealed by the growing circle (ui/theme.ts). */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
 
 body { font-family: "Poppins", sans-serif; font-size: 0.875rem; }
 
@@ -30,7 +71,7 @@ body { font-family: "Poppins", sans-serif; font-size: 0.875rem; }
   --bs-btn-hover-bg: var(--theme-color); --bs-btn-hover-border-color: var(--theme-color);
   --bs-btn-active-bg: var(--theme-color-dark); }
 
-.card-doqfy { background: #fff; border: 1px solid var(--theme-border-color); border-radius: 0.75rem; }
+.card-doqfy { background: var(--surface); border: 1px solid var(--theme-border-color); border-radius: 0.75rem; }
 
 .badge-status { font-size: 0.7rem; font-weight: 600; padding: 0.25rem 0.55rem; border-radius: 0.375rem; }
 .badge-Renamed { background: var(--status-completed-bg); color: var(--status-completed-color); }
