@@ -99,7 +99,10 @@ export class App {
   constructor() { setInterval(() => this.progress().running && this.now.set(Date.now()), 1000); }
 
   @HostListener('window:beforeunload', ['$event'])
-  protected warnIfRunning(e: BeforeUnloadEvent) { if (this.progress().running) e.preventDefault(); }
+  /** Refresh or close while results are on screen: the browser asks first (results live only in this tab). */
+  protected warnIfRunning(e: BeforeUnloadEvent) {
+    if (this.progress().running || this.rows().length) { e.preventDefault(); e.returnValue = ''; }
+  }
 
   /** A click outside the Export menu closes it; so does Escape. */
   @HostListener('document:click', ['$event'])
