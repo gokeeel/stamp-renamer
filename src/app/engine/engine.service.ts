@@ -1,5 +1,5 @@
 import { Injectable, signal } from '@angular/core';
-import { GlobalWorkerOptions, PDFDocumentProxy } from 'pdfjs-dist';
+import { GlobalWorkerOptions, PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
 import { finalise, StampRow } from './batch';
 import { Decode, openPdf, pdfText, Portal, QrSpots, readPage, render } from './page-reader';
 import type { DecodeReply } from './barcode.worker';
@@ -15,11 +15,11 @@ export interface Progress { running: boolean; file: string; fileNo: number; file
 /** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
 interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string }
 
-// Pages read at once: the person's choice (Memory use), else 2; a PC under 4 GB starts at 1.
-// Chrome reports RAM rounded down and capped at 8 GB.
 /** Which step read each page, and each step's time: collected only when a test run sets window.stampSteps = [] first. */
 const STEP_LOG = (globalThis as { stampSteps?: unknown[] }).stampSteps;
 
+// Pages read at once: the person's choice (Memory use), else 2; a PC under 4 GB starts at 1.
+// Chrome reports RAM rounded down and capped at 8 GB.
 const RAM_GB = (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory ?? 8;
 
 @Injectable({ providedIn: 'root' })
@@ -85,6 +85,7 @@ export class EngineService {
     this.cancelled = false;
     this.spots = new QrSpots(); // QR positions are learned per batch: a new batch may be another vendor's layout
     this.inputs = inputs;
+    this.previewWorker ??= new PDFWorker();
     const kept = carryOver(loadBatch(), inputs);
     this.rows.set(finalise(kept));
     this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: kept.filter((r) => r.page).length, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
@@ -94,7 +95,9 @@ export class EngineService {
     const jobs = this.jobs(inputs, kept); // an async generator queues concurrent next() calls, so lanes share it safely
     try { await Promise.all(this.decoders.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); })); }
     finally {
-      clearTimeout(this.saveTimer);
+      clearTimeout(this.saveTimer); this.saveTimer = 0; // 0, or the next run would never save
+      // Give the barcode readers' memory back (hundreds of MB after a big batch): reviewing needs none of it.
+      this.workers.forEach((w) => w.terminate()); this.workers = []; this.decoders = [];
       if (this.cancelled) saveBatch(this.rows(), inputs); else forgetBatch(); // finished: nothing left to carry on
       this.progress.update((s) => ({ ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled }));
     }
@@ -160,11 +163,15 @@ export class EngineService {
     }
   }
 
+  /** One PDF reader kept for every preview, loaded when a run starts. A new one per preview is downloaded from the site
+   *  each time, so previews stopped working once the site could not be reached (server stopped, internet dropped). */
+  private previewWorker?: PDFWorker;
+
   /** Render one page for the preview panel. */
   async preview(path: string, pageNo: number): Promise<ImageData | null> {
     const file = this.files.get(path);
     if (!file || !pageNo) return null;
-    const task = openPdf(new Uint8Array(await file.arrayBuffer()));
+    const task = openPdf(new Uint8Array(await file.arrayBuffer()), this.previewWorker ??= new PDFWorker());
     try { return await render(await (await task.promise).getPage(pageNo), 110); } finally { await task.destroy(); }
   }
 

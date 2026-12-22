@@ -7,7 +7,7 @@
   </button>
 </header>
 
-<main class="container-fluid px-4 py-3" rubberBand>
+<main class="container-fluid px-4 py-3">
   <section class="card-doqfy p-4 mb-3">
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
       <div>
@@ -130,7 +130,6 @@
             <div class="export-menu card-doqfy">
               @if (filterLabel()) { <div class="small text-muted px-2 pt-1 pb-2">Only the {{ shownRows().length }} {{ filterLabel() }} pages</div> }
               <button (click)="export('csv')"><i class="bx bx-file"></i> CSV <small>stamp list</small></button>
-              <button (click)="export('xlsx')"><i class="bx bx-spreadsheet"></i> XLSX <small>stamp list, coloured</small></button>
               <button (click)="export('zip')"><i class="bx bx-archive"></i> ZIP <small>CSV + renamed PDFs</small></button>
             </div>
           }
@@ -163,7 +162,7 @@
       }
       @if (view() === 'table') {
         <app-stamp-table [rows]="rows()" [(status)]="statusFilter" (open)="showPreview($event)" (edited)="editNumber($event)" (removed)="engine.remove($event)" />
-      } @else { <app-sheet-view [rows]="shownRows()" /> }
+      } @else { <app-sheet-view [rows]="shownRows()" [filter]="statusFilter()" /> }
     </section>
   }
 </main>
@@ -194,6 +193,10 @@
       <button class="btn btn-sm btn-outline-primary" (click)="zoomBy(0.25)" aria-label="Zoom in"><i class="bx bx-plus"></i></button>
       <span class="small text-muted ms-2">Ctrl + scroll or pinch to zoom</span>
     </div>
-    <div class="p-3 overflow-auto flex-grow-1" rubberBand (wheel)="onWheel($event)"><canvas #previewCanvas [style.width.%]="zoom() * 100"></canvas></div>
+    @if (previewError()) {
+      <div class="preview-error small mx-3 mt-2"><i class="bx bx-error"></i> {{ previewError() }}
+        <button class="btn btn-sm btn-outline-primary py-0 ms-2" (click)="showPreview(p)">Try again</button></div>
+    }
+    <div class="p-3 overflow-auto flex-grow-1" (wheel)="onWheel($event)"><canvas #previewCanvas [style.width.%]="zoom() * 100"></canvas></div>
   </aside>
 }

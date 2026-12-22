@@ -19,7 +19,7 @@ stamp's number, the duplicates flagged, and a ZIP of the files renamed by number
 - One row per stamp page: its unique number, plus every other field its code holds.
 - Flag duplicates (the same number on two or more pages).
 - The table view is the main view; a spreadsheet-style view sits behind a button.
-- Export as CSV, XLSX, or a ZIP of the CSV plus the renamed files (one PDF per stamp, named `<number>.pdf`).
+- Export as CSV, or a ZIP of the CSV plus the renamed files (one PDF per stamp, named `<number>.pdf`).
 - Bulk input: drag and drop, choose a folder (sub-folders included), or choose many files.
 - DOQFY's look: purple `#612E86`, Poppins, Bootstrap 5.3, Boxicons.
 
@@ -72,7 +72,7 @@ portal version/                      Angular 22, standalone components, signals
 │  │   engine.service.ts reads 2-4 pages at once (one lane per CPU pair), rows kept in file order
 │  │   barcode.worker.ts one Web Worker per lane: zxing + image cleanup off the main thread
 │  ├─ export/
-│  │   csv.ts  xlsx.ts  zip.ts (splits pages with pdf-lib, names <number>.pdf)
+│  │   csv.ts  zip.ts (splits pages with pdf-lib, names <number>.pdf)
 │  ├─ ui/
 │  │   upload/  summary/  stamp-table/  sheet-view/  page-preview/
 │  └─ app.ts             DOQFY header + page layout
@@ -85,7 +85,7 @@ portal version/                      Angular 22, standalone components, signals
 - `pdfjs-dist`: reads the text layer and renders pages.
 - `zxing-wasm`: the browser build of zxing-cpp, the same engine as our Python version.
 - `pdf-lib`: splits multi-stamp PDFs into one PDF per stamp.
-- `exceljs`: writes the XLSX.
+- `exceljs`: reads a vendor list given as Excel.
 - `fflate`: builds the ZIP.
 - Unzipping the QR data uses the browser's built-in gzip support; no library needed.
 
@@ -136,7 +136,7 @@ Every page goes through the same three steps:
 |---|---|---|
 | Renamed | Number read, appears once in the batch | `renamed/<number>.pdf` |
 | Duplicate | Number appears on 2+ pages; none of them renamed | `check/<original>_p<N>.pdf` |
-| Check | Number read from a fallback with fields missing (Code 128) | `renamed/<number>.pdf`, flagged |
+| Check | Number read from a fallback with fields missing (Code 128), a franking number beside an unread QR, or a typed number in an unknown format | `check/<original>_p<N>.pdf` until a person confirms it |
 | No stamp found | No readable code on the page | `check/<original>_p<N>.pdf` |
 | Error | PDF corrupt or password-protected | listed only |
 
@@ -151,7 +151,7 @@ Every page goes through the same three steps:
 │ └──────────────────────────────────────────────────────────────────────────┘ │
 │ [ 274 pages ] [ 268 renamed ] [ 2 duplicates ] [ 4 no stamp ] [ 0 errors ]   │
 │ ┌ Stamp Details ─── [State ▾] [Status ▾] [Read from ▾] [🔍 Search number] ┐ │
-│ │                         [Sheet view]  [Export ▾ CSV · XLSX · ZIP]        │ │
+│ │                         [Sheet view]  [Export ▾ CSV · ZIP]               │ │
 │ │ Number            Type     State Duty Issued    File        Pg Status  👁 │ │
 │ │ IN-PY039054…      Cert.    PY    50   10-Dec-26 24 PAPER…    1 Renamed 👁 │ │
 │ │ R0B2026L608       Cert.    HR    300  …         Report-26    1 Duplic. 👁 │ │

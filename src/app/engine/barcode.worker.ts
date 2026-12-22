@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 // Decodes barcodes off the main thread so the page stays responsive. Same engine as the Python version (zxing-cpp).
-import { blur3, darkestChannel, otsuThreshold, qrAreas, qrCorners, rgba, toGrey, upscale, type Area, type Cleanup } from './image';
+import { drawSquares, straighten } from './qr-grid';
+import { blur3, cornerSquares, darkestChannel, otsuThreshold, qrAreas, qrCorners, rgba, toGrey, upscale, UNREAD_QR, type Area, type Cleanup } from './image';
 import { prepareZXingModule, readBarcodes, type ReaderOptions } from 'zxing-wasm/reader';
 
 prepareZXingModule({
@@ -72,13 +73,16 @@ async function area(image: ImageData, hints: Area[] = []): Promise<Code[]> {
   // Last, where the QR sat on earlier pages of this batch (same vendor, same layout), with room for the paper's drift.
   const learned = hints.map((a) => { const mx = 0.15 * (a.x1 - a.x0) * w, my = 0.15 * (a.y1 - a.y0) * h;
     return { x0: Math.max(0, Math.round(a.x0 * w - mx)), y0: Math.max(0, Math.round(a.y0 * h - my)),
-      x1: Math.min(w, Math.round(a.x1 * w + mx)), y1: Math.min(h, Math.round(a.y1 * h + my)) }; }).filter((b) => !overlaps(b, [...found, ...done]));
-  const areas = [...found.slice(0, 3), ...learned.slice(0, 2)]; // ponytail: a stamp page carries 1-2 QR codes
-  for (const [k, { x0, y0, x1, y1 }] of areas.entries()) {
-    const cw = x1 - x0, ch = y1 - y0;
-    if (cw < 40 || ch < 40) continue;
-    const crop = new Uint8ClampedArray(cw * ch);
+      x1: Math.min(w, Math.round(a.x1 * w + mx)), y1: Math.min(h, Math.round(a.y1 * h + my)) }; }).filter((b) => !overlaps(b, done)).slice(0, 2);
+  const areas = [...found.slice(0, 3), ...learned.filter((b) => !overlaps(b, found))]; // ponytail: a stamp page carries 1-2 QR codes
+  const cut = ({ x0, y0, x1, y1 }: Area) => {
+    const cw = x1 - x0, ch = y1 - y0, crop = new Uint8ClampedArray(cw * ch);
     for (let y = 0; y < ch; y++) crop.set(g.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * cw);
+    return { crop, cw, ch };
+  };
+  for (const [k, { x0, y0, x1, y1 }] of areas.entries()) {
+    if (x1 - x0 < 40 || y1 - y0 < 40) continue;
+    const { crop, cw, ch } = cut({ x0, y0, x1, y1 });
     for (const [s, otsu, options] of AREA_TRIES) {
       const big = upscale(crop, cw, ch, s), W = Math.round(cw * s), H = Math.round(ch * s);
       const codes = await readWith(rgba(big, W, H, otsu ? otsuThreshold(big) : -1), { tryDownscale: false, ...options });
@@ -87,7 +91,23 @@ async function area(image: ImageData, hints: Area[] = []): Promise<Code[]> {
       if (found2d(codes)) { out.push(...codes.map((c) => ({ ...c, area: at }))); break; }
     }
   }
-  return out;
+  if (out.some((c) => !/doqfy/i.test(c.text))) return out;
+  // Still unread: the squares drifted off an even grid (feeder scanners stretch the paper), so zxing locates the QR wrongly
+  // or samples the wrong squares. Follow the QR's own marks instead and hand zxing a clean redrawing. On a 1,002-page
+  // BFL batch at 400 dpi this reads 23 of the 28 pages nothing else did. A wrong number cannot slip through: the QR's
+  // own error check, then SHCIL's gzip checksum, must both pass. The learned spots are tried here even where zxing
+  // "located" something, as what it located on such a page is often not the QR's real outline.
+  for (const b of [...learned, ...found.slice(0, 3)]) {
+    if (b.x1 - b.x0 < 80 || b.y1 - b.y0 < 80) continue;
+    const { crop, cw, ch } = cut(b), t = otsuThreshold(crop);
+    const corners = [t, t - 25, t + 25].flatMap((v) => cornerSquares(crop, cw, ch, v)).slice(0, 60); // blur hides a corner at one level, not all
+    for (const qr of straighten({ g: crop, w: cw, h: ch }, corners)) for (const p of drawSquares(qr, otsuThreshold)) {
+      const codes = await readWith(rgba(p.g, p.w, p.h), { tryDownscale: false, isPure: true });
+      if (found2d(codes)) return [...out, ...codes];
+    }
+  }
+  // Tell the page reader a QR is there but unread: a franking number beside it may not be the one wanted (Bihar).
+  return found.length ? [...out, { text: '', format: UNREAD_QR }] : out;
 }
 
 async function decode({ image, cleanup, hints }: DecodeRequest): Promise<Code[]> {

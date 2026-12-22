@@ -5,7 +5,6 @@ import { cleanNumber, confirmNumber, editNumber, StampRow } from './engine/batch
 import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
 import { Odometer } from './ui/odometer';
-import { RubberBand } from './ui/rubber-band';
 import { Theme, wipeTo } from './ui/theme';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
@@ -13,7 +12,7 @@ import { fileText, vendorCheck } from './engine/vendor';
 
 @Component({
   selector: 'app-root',
-  imports: [StampTable, SheetView, DatePipe, Odometer, RubberBand],
+  imports: [StampTable, SheetView, DatePipe, Odometer],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -51,6 +50,8 @@ export class App {
   protected readonly dragging = signal(false);
   protected readonly batchName = signal('stamps');
   protected readonly preview = signal<StampRow | null>(null);
+  /** Why the page could not be shown, instead of a silent blank or the page before it. */
+  protected readonly previewError = signal('');
   protected readonly zoom = signal(1);
   /** Rows a closed tab left behind; choosing the same folder again carries on from them. */
   protected readonly unfinished = signal(this.engine.unfinished());
@@ -140,7 +141,7 @@ export class App {
     this.engine.run(files);
   }
 
-  protected async export(kind: 'csv' | 'xlsx' | 'zip') {
+  protected async export(kind: 'csv' | 'zip') {
     this.exportOpen.set(false);
     this.exporting.set(kind.toUpperCase());
     // e.g. "Scans 12 Dec - stamp list - 2026-12-20", or "… - duplicate only - …" when a card filter is on
@@ -148,7 +149,6 @@ export class App {
     const name = `${this.batchName()} - stamp list${only} - ${new Date().toISOString().slice(0, 10)}`;
     try {
       if (kind === 'csv') download(new Blob([toCsv(rows)], { type: 'text/csv' }), `${name}.csv`);
-      if (kind === 'xlsx') download(await (await import('./export/xlsx')).toXlsx(rows), `${name}.xlsx`);
       if (kind === 'zip') download(await (await import('./export/zip')).toZip(rows, this.engine.files), `${name}.zip`);
     } finally {
       this.exporting.set('');
@@ -211,7 +211,18 @@ export class App {
   protected async showPreview(r: StampRow) {
     this.preview.set(r);
     this.zoom.set(1);
-    const img = await this.engine.preview(r.path, r.page);
+    this.previewError.set('');
+    const old = this.canvas()?.nativeElement;
+    if (old) old.width = old.width; // clear the page shown before: it must never sit under this one's number
+    let img: ImageData | null;
+    try { img = await this.engine.preview(r.path, r.page); }
+    catch (e) {
+      if (this.preview() !== r) return;
+      const gone = ['NotReadableError', 'NotFoundError'].includes((e as Error)?.name);
+      this.previewError.set(gone ? 'This file was moved, renamed or changed after it was read, so the browser can no longer open it. Put it back, or choose the folder again.'
+        : `This page could not be shown: ${(e as Error)?.message ?? e}`);
+      return;
+    }
     const c = this.canvas()?.nativeElement;
     if (!img || !c || this.preview() !== r) return;
     c.width = img.width;

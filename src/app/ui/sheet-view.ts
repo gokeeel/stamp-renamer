@@ -1,25 +1,24 @@
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import { StampRow } from '../engine/batch';
-import { RubberBand } from './rubber-band';
+import { rowWindow } from './row-window';
 import { columns } from '../export/columns';
 
 const letter = (i: number): string => (i >= 26 ? letter(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + (i % 26));
 
-/** Read-only spreadsheet view: every column the XLSX has, with A/B/C and 1/2/3 headers like Excel. */
+/** Read-only spreadsheet view: every column the CSV has, with A/B/C and 1/2/3 headers like Excel. */
 @Component({
   selector: 'app-sheet-view',
-  imports: [RubberBand],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="fx"><span class="ref">{{ ref() }}</span><span class="val">{{ value() }}</span></div>
-    <div class="grid" rubberBand>
+    <div class="grid" (scroll)="win.onScroll($event)">
       <table>
         <thead>
           <tr><th class="corner"></th>@for (c of cols(); track $index) { <th>{{ letters[$index] }}</th> }</tr>
           <tr><th class="rn">1</th>@for (c of cols(); track $index) { <td class="hd" (click)="pick(0, $index, c.header)">{{ c.header }}</td> }</tr>
         </thead>
         <tbody>
-          @for (r of rows(); track r.id; let i = $index) {
+          @for (r of win.rows(); track r.id; let i = $index) {
             <tr><th class="rn">{{ i + 2 }}</th>
               @for (c of cols(); track $index) {
                 <td [class.sel]="cell()[0] === i + 1 && cell()[1] === $index" (click)="pick(i + 1, $index, c.value(r))">{{ c.value(r) }}</td>
@@ -44,6 +43,9 @@ const letter = (i: number): string => (i >= 26 ? letter(Math.floor(i / 26) - 1) 
 })
 export class SheetView {
   readonly rows = input.required<StampRow[]>();
+  /** Changes when the page's filter does, so the sheet starts from its top rows again. */
+  readonly filter = input('');
+  protected readonly win = rowWindow(this.rows, () => this.filter());
   protected readonly cols = computed(() => columns(this.rows()));
   protected readonly letters = Array.from({ length: 200 }, (_, i) => letter(i));
   protected readonly cell = signal<[number, number]>([-1, -1]);

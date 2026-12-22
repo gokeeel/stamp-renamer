@@ -1,5 +1,5 @@
-import type { Area, Cleanup } from './image';
-import { getDocument, OPS, PDFPageProxy } from 'pdfjs-dist';
+import { UNREAD_QR, type Area, type Cleanup } from './image';
+import { getDocument, OPS, PDFPageProxy, PDFWorker } from 'pdfjs-dist';
 import { findMatches, Gathered, Match, Source } from '../readers/match';
 import { unwrapShcil } from '../readers/shcil-envelope';
 import { StampRow } from './batch';
@@ -33,7 +33,7 @@ const FORMAT_SOURCE: Record<string, Source> = { QRCode: 'QR', DataMatrix: 'Data 
 
 /** Opens a PDF. wasmUrl: pdf.js decodes JPEG 2000 (JPXDecode) and JBIG2 scans with these decoders; without them
  *  such a page draws blank, for the preview and for reading the QR alike (scan apps often save JPEG 2000). */
-export const openPdf = (data: Uint8Array) => getDocument({ data, wasmUrl: '/pdfjs/wasm/' });
+export const openPdf = (data: Uint8Array, worker?: PDFWorker) => getDocument({ data, worker, wasmUrl: '/pdfjs/wasm/' });
 
 export async function render(page: PDFPageProxy, dpi: number): Promise<ImageData> {
   const viewport = page.getViewport({ scale: dpi / 72 });
@@ -159,12 +159,13 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     // A 600 dpi blur + black/white step used to follow. On the 751-page golden run it found 0 of 472 numbers while
     // holding the most memory (a 600 dpi page plus two copies) on every page without a stamp, so it was removed.
   ].filter(([name]) => !lowDpi || name !== '600 dpi') as typeof passes;
-  let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '', quick = false;
+  let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '', quick = false, unreadQr = false;
   const steps: [string, number][] = [];
   let readBy = '';
   for (const [name, pass] of passes) {
     const started = performance.now();
-    const codes = (await pass()).filter((c) => !DOQFY.test(c.text));
+    const seen = (await pass()).filter((c) => !DOQFY.test(c.text)), codes = seen.filter((c) => c.format !== UNREAD_QR);
+    unreadQr ||= codes.length < seen.length;
     steps.push([name, Math.round(performance.now() - started)]);
     links ||= codes.some((c) => /^https?:\/\//i.test(c.text));
     const found = findMatches(await codesToGathered(codes));
@@ -201,7 +202,11 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
   }
   if (code) {
     const ocrNo = textMatches.find((m) => m.number !== code.number);
-    const partial = code.from === 'Code 128' ? 'Only the certificate number (barcode); other fields missing' : '';
+    // Bihar paper carries a franking imprint beside its e-Stamp QR, whose number is the one wanted. A franking number
+    // alone is fine on franking-only paper (Telangana), but not where a QR stayed unread or the scan's text says Bihar.
+    const bihar = code.from === 'Data Matrix' && (unreadQr || /Government of Bihar|\bBR\d{6}/i.test(text));
+    const partial = code.from === 'Code 128' ? 'Only the certificate number (barcode); other fields missing'
+      : bihar ? 'Only the franking number was read; the page also has a QR or Bihar e-Stamp whose number was not' : '';
     const via = code.from === 'e-GRAS portal' ? portalNote : '';
     return result(code, partial ? 'Check' : 'Renamed', [partial, via, ocrNo ? `OCR text said ${ocrNo.number}; code used` : ''].filter(Boolean).join('. '));
   }

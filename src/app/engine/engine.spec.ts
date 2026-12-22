@@ -52,10 +52,11 @@ describe('finalise', () => {
     expect(out.map((r) => r.status)).toEqual(['Duplicate', 'Duplicate']);
     expect(out.map((r) => r.newName)).toEqual(['check/26_p1.pdf', 'check/27_p1.pdf']);
   });
-  it('a unique number -> renamed/<number>.pdf; Check keeps its name in renamed/', () => {
+  it('a unique number -> renamed/<number>.pdf; a Check page stays in check/ until a person confirms it', () => {
     const out = finalise([row({ number: 'BR000000000000000000001' }), row({ number: 'IN-GJ70842021960439V', status: 'Check' })]);
     expect(out.map((r) => [r.status, r.newName])).toEqual([
-      ['Renamed', 'renamed/BR000000000000000000001.pdf'], ['Check', 'renamed/IN-GJ70842021960439V.pdf']]);
+      ['Renamed', 'renamed/BR000000000000000000001.pdf'], ['Check', 'check/a_p1.pdf']]);
+    expect(finalise([confirmNumber(out[1])])[0].newName).toBe('renamed/IN-GJ70842021960439V.pdf');
   });
   it('No stamp found -> check/<file>_p<N>.pdf; Error -> no file', () => {
     const out = finalise([row({ status: 'No stamp found', file: 'scan 3.pdf', page: 7 }), row({ status: 'Error', file: 'x.txt' })]);
@@ -84,6 +85,17 @@ describe('editNumber (a person corrects a number in Sheet view)', () => {
   });
   it('keeps only capital letters, digits and hyphens: lower case is raised, spaces and stray marks dropped', () => {
     expect(editNumber(row({}), ' in-ka 1567395007/2278v. ').number).toBe('IN-KA15673950072278V');
+  });
+  it.each([
+    ['IN-PB00000000000001Y', '', true], ['IN-PB0000000000001Y', '', false], ['INPB00000000000001Y', '', false], ['PB00000000000001Y', '', false],
+    ['BR000000000000000000001', '', true], ['BR00000000000000000001', '', false], ['202425000000000001', '', true], ['0000AB00000000000001', '', true],
+    ['R0A2026A0001', '', true], ['12345670000000000001-00000042', '', true], ['1234567000000000001-00000042', 'e-Franking', false],
+    ['A000001', '', true], ['00AA000001', '', true], ['000001', '', true], ['12345', '', false],
+  ])('typed %s on a page of "%s": accepted = %s', (number, system, ok) => {
+    expect(editNumber(row({ system }), number).status).toBe(ok ? 'Renamed' : 'Check');
+  });
+  it('a Jharkhand receipt number keeps its lower case, so a typed one still matches a read one', () => {
+    expect(editNumber(row({}), '0000Ab00000000000001').number).toBe('0000ab00000000000001');
   });
   it('an Error row for a whole file that would not open (page 0) cannot be given a number', () => {
     const r = row({ status: 'Error', page: 0, note: 'Password-protected PDF' });

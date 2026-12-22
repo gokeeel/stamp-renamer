@@ -28,6 +28,8 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
  *  'ink' = darkest channel (coloured imprints), then blurred Otsu black/white.
  *  'look' = no reading: signs that a code is there at all (see barcode.worker.ts).
  *  'area' = the QR's own area cut out, enlarged 2-3x and read with several black/white methods. */
+/** Format name the 'area' pass gives a QR it located but could not read. */
+export const UNREAD_QR = 'Unread QR';
 export type Cleanup = 'none' | 'up2' | 'ink' | 'look' | 'area';
 
 /** A grey image as RGBA ImageData; with a threshold, pure black/white. */
@@ -127,8 +129,8 @@ export function qrAreas(g: Uint8ClampedArray, w: number, h: number): Area[] {
 }
 
 /** Every 1:1:3:1:1 match on the page (along a row, confirmed down its column): centre and module size. */
-function cornerSquares(g: Uint8ClampedArray, w: number, h: number): { x: number; y: number; m: number }[] {
-  const t = otsuThreshold(g), dark = (x: number, y: number) => g[y * w + x] <= t;
+export function cornerSquares(g: Uint8ClampedArray, w: number, h: number, t = otsuThreshold(g)): { x: number; y: number; m: number }[] {
+  const dark = (x: number, y: number) => g[y * w + x] <= t;
   // Module size if the five runs fit 1:1:3:1:1 (each within half a module, as zxing allows), else 0.
   const fits = (r: number[]) => {
     const m = r.reduce((a, b) => a + b, 0) / 7, v = m / 2;

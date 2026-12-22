@@ -1,12 +1,14 @@
 import { ChangeDetectionStrategy, Component, computed, input, model, output, signal } from '@angular/core';
 import { StampRow } from '../engine/batch';
-import { RubberBand } from './rubber-band';
+import { rowWindow } from './row-window';
 
 export interface NumberEdit { id: number; number: string }
 
+/** How long a deleted row takes to fold away (the fold-* animations below). */
+const FOLD_MS = 350;
+
 @Component({
   selector: 'app-stamp-table',
-  imports: [RubberBand],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="filters d-flex gap-2 flex-wrap mb-2">
@@ -20,13 +22,13 @@ export interface NumberEdit { id: number; number: string }
         <input class="form-control" placeholder="Search number or file" (input)="q.set(sel($event))" aria-label="Search" /></div>
       <span class="ms-auto small text-muted align-self-center">{{ shown().length }} of {{ rows().length }} rows</span>
     </div>
-    <div class="wrap" rubberBand>
+    <div class="wrap" (scroll)="win.onScroll($event)">
       <table class="table table-hover align-middle mb-0">
         <thead><tr><th>#</th><th>Number</th><th>Type</th><th>System</th><th>State</th><th>Duty</th><th>Issued</th>
           <th>File</th><th>Page</th><th>Read from</th><th>Status</th><th>New name</th><th></th></tr></thead>
         <tbody>
-          @for (r of shown(); track r.id) {
-            <tr animate.leave="row-leave">
+          @for (r of win.rows(); track r.id) {
+            <tr [class.row-leave]="leaving() === r.id">
               <td class="text-muted"><div class="c">{{ r.id }}</div></td>
               <td class="mono" [class.edited]="r.readFrom === 'Edited'"><div class="c">
                 @if (editing() === r.id) {
@@ -70,7 +72,7 @@ export interface NumberEdit { id: number; number: string }
     td input { min-width: 190px; }
     .file .c { overflow: hidden; text-overflow: ellipsis; }
     /* Delete: the row fades, then folds to nothing, and the rows below slide up into the gap. */
-    tr.row-leave { animation: fold-row .35s ease-in forwards; } /* Angular keeps the row until this one ends */
+    tr.row-leave { animation: fold-row .35s ease-in forwards; } /* the row is dropped when this ends (FOLD_MS) */
     tr.row-leave td { animation: fold-cell .35s ease-in forwards; }
     tr.row-leave .c { interpolate-size: allow-keywords; overflow: hidden; animation: fold-content .35s ease-in forwards; }
     @keyframes fold-row { to { opacity: 0; } }
@@ -98,6 +100,9 @@ export class StampTable {
     return this.rows().filter((r) => (!this.state() || r.state === this.state()) && (!this.status() || r.status === this.status())
       && (!this.from() || r.readFrom === this.from()) && (!q || r.number.toLowerCase().includes(q) || r.path.toLowerCase().includes(q)));
   });
+  protected readonly win = rowWindow(this.shown, () => [this.state(), this.status(), this.from(), this.q()].join('\n'));
+  /** The row being deleted, while it folds away. Only a delete animates: folding every row a filter hides froze the page. */
+  protected readonly leaving = signal(0);
   protected sel = (e: Event) => (e.target as HTMLInputElement).value;
 
   protected startEdit(r: StampRow) {
@@ -113,6 +118,8 @@ export class StampTable {
 
   protected remove(r: StampRow) {
     const what = r.number || (r.page ? `${r.path}, page ${r.page}` : r.path);
-    if (confirm(`Remove ${what} from the list? It will not be in the exports.`)) this.removed.emit(r.id);
+    if (!confirm(`Remove ${what} from the list? It will not be in the exports.`)) return;
+    this.leaving.set(r.id);
+    setTimeout(() => this.removed.emit(r.id), FOLD_MS); // not animationend: a filter may hide the row before it ends
   }
 }

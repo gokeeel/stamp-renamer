@@ -5,10 +5,12 @@
 //   'ods.data'            -> base64 Java HashMap keyed by printed labels (2018: DL, JH, MH)
 const DATA_BLOCK = /(doc\.securecode\.data|ods\.data)s?(\d+):/;
 const LINE = /^(\d+|CERTID):(.*)$/gm;
-// ponytail: code 27 seen once (PB, duty split over two certificates); meaning guessed, confirm with SHCIL/ops
+// 27/103: a rectified certificate (PB) prints 27 as "Base Certificate No." and 103 as "Rectified Certificate No.".
+// 128: Punjab's duty since 2026, printed as both "Stamp Duty Amount" and "Total Stamp Duty Amount" (with cess). The cess
+// was 0 on every page seen, so which of the two it is stays open.
 const CODES: Record<string, string> = {
   CERTID: 'certificate_no', '03': 'certificate_no', '103': 'certificate_no', '04': 'issued', '06': 'purchased_by',
-  '11': 'first_party', '18': 'second_party', '24': 'duty_paid_by', '28': 'stamp_duty', '27': 'linked_certificate',
+  '11': 'first_party', '18': 'second_party', '24': 'duty_paid_by', '28': 'stamp_duty', '128': 'stamp_duty', '27': 'base_certificate_no',
 };
 const LABELS: Record<string, string> = {
   CERTID: 'certificate_no', 'Certificate No.': 'certificate_no', 'Certificate Issued Date': 'issued',
@@ -66,7 +68,8 @@ export async function unwrapShcil(qr: string): Promise<Record<string, string>> {
     for (const [k, v] of javaMap(fromB64(body))) put(LABELS[k.trim()] ?? k.trim(), v);
   } else {
     out['format'] = `${m[1]}/lines`;
-    for (const [, k, v] of body.matchAll(LINE)) put(CODES[k] ?? `code_${k}`, v);
+    const both = /^28:/m.test(body); // never seen; if a QR ever carries 28 and 128, show 128 as it is instead of dropping it
+    for (const [, k, v] of body.matchAll(LINE)) put(both && k === '128' ? 'code_128' : CODES[k] ?? `code_${k}`, v);
   }
   return out;
 }
