@@ -1,21 +1,26 @@
 /// <reference lib="webworker" />
 // Decodes barcodes off the main thread so the page stays responsive. Same engine as the Python version (zxing-cpp).
-import { blur3, darkestChannel, otsuThreshold, qrCorners, rgba, toGrey, upscale, type Cleanup } from './image';
-import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
+import { blur3, darkestChannel, otsuThreshold, qrAreas, qrCorners, rgba, toGrey, upscale, type Area, type Cleanup } from './image';
+import { prepareZXingModule, readBarcodes, type ReaderOptions } from 'zxing-wasm/reader';
 
 prepareZXingModule({
   overrides: { locateFile: (path, prefix) => (path.endsWith('.wasm') ? `/zxing/${path}` : prefix + path) },
 });
 
-export interface DecodeRequest { id: number; image: ImageData; cleanup: Cleanup }
-export interface DecodeReply { id: number; codes: { text: string; format: string }[]; error?: string }
+/** hints: QR areas that worked on earlier pages of the batch, as fractions of the image (for 'area' only). */
+export interface DecodeRequest { id: number; image: ImageData; cleanup: Cleanup; hints?: Area[] }
+/** area: where a QR was read by the 'area' pass, as fractions of the image (so later pages can look there). */
+export interface DecodeReply { id: number; codes: { text: string; format: string; area?: Area }[]; error?: string }
 
 // In the browser the reader needs a real ImageData; a plain {data, width, height} object reads as nothing.
 const read = async ({ data, width, height }: ImageData) =>
   (await readBarcodes(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height),
     { formats: ['QRCode', 'DataMatrix', 'Code128', 'Code39'], tryHarder: true, maxNumberOfSymbols: 8 })).map((c) => ({ text: c.text, format: c.format }));
 
-type Code = { text: string; format: string };
+type Code = { text: string; format: string; area?: Area };
+const readWith = async ({ data, width, height }: ImageData, options: Partial<ReaderOptions>) =>
+  (await readBarcodes(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height),
+    { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 4, ...options })).map((c) => ({ text: c.text, format: c.format }));
 
 /** Everything zxing locates, including codes it could not decode (returnErrors). A located Data Matrix counts only from
  *  1/3 inch (100 px at 300 dpi): e-franking imprints measure 200-290 px, while dense print that zxing mistakes for one
@@ -37,9 +42,58 @@ async function greyThenBw(g: Uint8ClampedArray, w: number, h: number): Promise<C
   return found2d(grey) ? grey : [...grey, ...await read(rgba(g, w, h, otsuThreshold(g)))];
 }
 
-async function decode({ image, cleanup }: DecodeRequest): Promise<Code[]> {
+/**
+ * A dense QR scanned at 200-250 dpi has 2-2.5 px a square: the whole-page passes miss many. Cut out just the QR (where
+ * zxing located it without reading it, else where its corner squares are) and try a few enlargements and black/white
+ * methods on that small piece, a few ms each. Only these won on 101 BFL scans at 200 dpi (61 read -> 81, no wrong
+ * number); 4x, shifted or local thresholds and sharpening won none. Downscaling is off: it undoes the enlargement.
+ */
+const AREA_TRIES: [scale: number, otsu: boolean, options: Partial<ReaderOptions>][] = [
+  [2, true, {}], [2, false, { binarizer: 'GlobalHistogram' }], [3, true, {}], [3, false, { binarizer: 'GlobalHistogram' }],
+  [3, false, { tryDenoise: true }], [2, false, { tryDenoise: true }],
+];
+async function area(image: ImageData, hints: Area[] = []): Promise<Code[]> {
+  const { width: w, height: h } = image, g = toGrey(image);
+  const all = await readBarcodes(image, { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 8, returnErrors: true });
+  const box = ({ topLeft, topRight, bottomLeft, bottomRight }: (typeof all)[number]['position']): Area => {
+    const xs = [topLeft.x, topRight.x, bottomLeft.x, bottomRight.x], ys = [topLeft.y, topRight.y, bottomLeft.y, bottomRight.y];
+    const pad = 0.15 * (Math.max(...xs) - Math.min(...xs));
+    return { x0: Math.max(0, Math.round(Math.min(...xs) - pad)), y0: Math.max(0, Math.round(Math.min(...ys) - pad)),
+      x1: Math.min(w, Math.round(Math.max(...xs) + pad)), y1: Math.min(h, Math.round(Math.max(...ys) + pad)) };
+  };
+  const share = (b: Area): Area => ({ x0: b.x0 / w, y0: b.y0 / h, x1: b.x1 / w, y1: b.y1 / h });
+  // A clean scan reads here, in one go, with no page drawing at all.
+  const valid = all.filter((c) => c.isValid), out: Code[] = valid.map((c) => ({ text: c.text, format: c.format, area: share(box(c.position)) }));
+  if (out.some((c) => !/doqfy/i.test(c.text))) return out;
+  const overlaps = (b: Area, list: Area[]) => list.some((o) => b.x0 < o.x1 && o.x0 < b.x1 && b.y0 < o.y1 && o.y0 < b.y1);
+  const done = valid.map((c) => box(c.position)); // already read (DOQFY's own QR): not cut out again
+  const found: Area[] = all.filter((c) => !c.isValid).map((c) => box(c.position)).filter((b) => !overlaps(b, done));
+  for (const b of qrAreas(g, w, h)) if (!overlaps(b, [...found, ...done])) found.push(b);
+  // Last, where the QR sat on earlier pages of this batch (same vendor, same layout), with room for the paper's drift.
+  const learned = hints.map((a) => { const mx = 0.15 * (a.x1 - a.x0) * w, my = 0.15 * (a.y1 - a.y0) * h;
+    return { x0: Math.max(0, Math.round(a.x0 * w - mx)), y0: Math.max(0, Math.round(a.y0 * h - my)),
+      x1: Math.min(w, Math.round(a.x1 * w + mx)), y1: Math.min(h, Math.round(a.y1 * h + my)) }; }).filter((b) => !overlaps(b, [...found, ...done]));
+  const areas = [...found.slice(0, 3), ...learned.slice(0, 2)]; // ponytail: a stamp page carries 1-2 QR codes
+  for (const [k, { x0, y0, x1, y1 }] of areas.entries()) {
+    const cw = x1 - x0, ch = y1 - y0;
+    if (cw < 40 || ch < 40) continue;
+    const crop = new Uint8ClampedArray(cw * ch);
+    for (let y = 0; y < ch; y++) crop.set(g.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * cw);
+    for (const [s, otsu, options] of AREA_TRIES) {
+      const big = upscale(crop, cw, ch, s), W = Math.round(cw * s), H = Math.round(ch * s);
+      const codes = await readWith(rgba(big, W, H, otsu ? otsuThreshold(big) : -1), { tryDownscale: false, ...options });
+      // Remember where it was found (not for a learned area: re-learning its widened box would grow it page by page).
+      const at = k < Math.min(found.length, 3) ? share({ x0, y0, x1, y1 }) : undefined;
+      if (found2d(codes)) { out.push(...codes.map((c) => ({ ...c, area: at }))); break; }
+    }
+  }
+  return out;
+}
+
+async function decode({ image, cleanup, hints }: DecodeRequest): Promise<Code[]> {
   const { width: w, height: h } = image;
   if (cleanup === 'none') return read(image);
+  if (cleanup === 'area') return area(image, hints);
   if (cleanup === 'look') {
     // Is anything code-like on the page? zxing's located-but-unreadable codes, or a QR's three matching corner squares;
     // both on the grey page and on its darkest colour channel (pink e-franking imprints fade in grey). One entry per sign.

@@ -1,7 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import { GlobalWorkerOptions, PDFDocumentProxy } from 'pdfjs-dist';
 import { finalise, StampRow } from './batch';
-import { Decode, openPdf, pdfText, Portal, readPage, render } from './page-reader';
+import { Decode, openPdf, pdfText, Portal, QrSpots, readPage, render } from './page-reader';
 import type { DecodeReply } from './barcode.worker';
 import { carryOver, forgetBatch, loadBatch, saveBatch, savedLanes, saveLanes } from './resume';
 import { hasExtension, viaExtension } from './egras-extension';
@@ -17,6 +17,9 @@ interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pa
 
 // Pages read at once: the person's choice (Memory use), else 2; a PC under 4 GB starts at 1.
 // Chrome reports RAM rounded down and capped at 8 GB.
+/** Which step read each page, and each step's time: collected only when a test run sets window.stampSteps = [] first. */
+const STEP_LOG = (globalThis as { stampSteps?: unknown[] }).stampSteps;
+
 const RAM_GB = (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory ?? 8;
 
 @Injectable({ providedIn: 'root' })
@@ -48,6 +51,8 @@ export class EngineService {
 
   /** One barcode worker per lane, so pages are decoded in parallel. */
   private decoders: Decode[] = [];
+  /** Where QR codes sat on this run's pages so far, shared by every lane. */
+  private spots = new QrSpots();
   private workers: Worker[] = [];
 
   private newDecoder(): Decode {
@@ -56,10 +61,10 @@ export class EngineService {
     const pending = new Map<number, (r: DecodeReply) => void>();
     let nextId = 0;
     worker.onmessage = ({ data }: MessageEvent<DecodeReply>) => { pending.get(data.id)?.(data); pending.delete(data.id); };
-    return (image, cleanup) => new Promise((resolve, reject) => {
+    return (image, cleanup, hints) => new Promise((resolve, reject) => {
       const id = ++nextId;
       pending.set(id, (r) => (r.error ? reject(new Error(`Barcode reader failed: ${r.error}`)) : resolve(r.codes)));
-      worker.postMessage({ id, image, cleanup }, [image.data.buffer]);
+      worker.postMessage({ id, image, cleanup, hints }, [image.data.buffer]);
     });
   }
 
@@ -78,6 +83,7 @@ export class EngineService {
   /** Reads every page. Pages of unchanged files already read by an unfinished earlier run (closed tab) are kept, not re-read. */
   async run(inputs: InputFile[]): Promise<void> {
     this.cancelled = false;
+    this.spots = new QrSpots(); // QR positions are learned per batch: a new batch may be another vendor's layout
     this.inputs = inputs;
     const kept = carryOver(loadBatch(), inputs);
     this.rows.set(finalise(kept));
@@ -145,7 +151,7 @@ export class EngineService {
     if (error || !pdf) return this.add(seq, { ...base, status: 'Error', note: error ?? '' });
     try {
       const page = await pdf.getPage(base.page);
-      try { this.add(seq, { ...base, ...(await readPage(page, decode, this.portal)) }); } finally { page.cleanup(); }
+      try { this.add(seq, { ...base, ...(await readPage(page, decode, this.portal, (t) => STEP_LOG?.push({ path: base.path, page: base.page, ...t }), this.spots)) }); } finally { page.cleanup(); }
     } catch (e) {
       this.add(seq, { ...base, status: 'Error', note: `Page could not be read: ${e}` });
     } finally {

@@ -1,4 +1,4 @@
-import { darkestChannel, otsuThreshold, rgba, upscale, qrCorners } from './image';
+import { darkestChannel, otsuThreshold, rgba, upscale, qrAreas, qrCorners } from './image';
 import { confirmNumber, editNumber, finalise, StampRow } from './batch';
 
 describe('image clean-up', () => {
@@ -129,6 +129,18 @@ describe('qrCorners (is there anything QR-like on the page?)', () => {
     const mixed = page();
     finder(mixed, 40, 40, 2); finder(mixed, 200, 40, 8); finder(mixed, 40, 160, 4);
     expect(qrCorners(mixed, W, H)).toBe(1);
+  });
+
+  it('qrAreas: the square the three corners span, with room around it; none for a lone or bent set', () => {
+    const g = page();
+    finder(g, 40, 40); finder(g, 200, 40); finder(g, 40, 200);
+    const [a, ...more] = qrAreas(g, W, H);
+    expect(more).toEqual([]);
+    expect(a.x0).toBeLessThanOrEqual(40); expect(a.y0).toBeLessThanOrEqual(40);
+    expect(a.x1).toBeGreaterThanOrEqual(228); expect(a.y1).toBeGreaterThanOrEqual(228);
+    const bent = page();
+    finder(bent, 40, 40); finder(bent, 200, 40); finder(bent, 300, 200); // no right angle at any corner
+    expect(qrAreas(bent, W, H)).toEqual([]);
   });
 
   it('finds nothing on a blank page or a ruled table', () => {

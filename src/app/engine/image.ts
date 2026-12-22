@@ -26,8 +26,9 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
 
 /** 'up2' = 2x bicubic, read as grey, then (if no 2D code yet) as Otsu black/white; small scans also get 2.5x.
  *  'ink' = darkest channel (coloured imprints), then blurred Otsu black/white.
- *  'look' = no reading: signs that a code is there at all (see barcode.worker.ts). */
-export type Cleanup = 'none' | 'up2' | 'ink' | 'look';
+ *  'look' = no reading: signs that a code is there at all (see barcode.worker.ts).
+ *  'area' = the QR's own area cut out, enlarged 2-3x and read with several black/white methods. */
+export type Cleanup = 'none' | 'up2' | 'ink' | 'look' | 'area';
 
 /** A grey image as RGBA ImageData; with a threshold, pure black/white. */
 export function rgba(g: Uint8ClampedArray, width: number, height: number, threshold = -1): ImageData {
@@ -91,6 +92,42 @@ export function blur3(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedA
  * One pass over every second row (~30 ms a page): used only to decide whether a page is worth the slow reading steps.
  */
 export function qrCorners(g: Uint8ClampedArray, w: number, h: number): number {
+  const seen = cornerSquares(g, w, h);
+  // ponytail: O(n^2) over the corner squares found; a page has a few dozen at most (a dense photo a few hundred).
+  let best = 0;
+  for (const a of seen) {
+    const partners = seen.filter((b) => b !== a && b.m / a.m > 0.6 && b.m / a.m < 1.6
+      && Math.hypot(b.x - a.x, b.y - a.y) >= 10 * a.m && Math.hypot(b.x - a.x, b.y - a.y) <= 200 * a.m).length;
+    best = Math.max(best, partners + 1);
+  }
+  return best;
+}
+
+export interface Area { x0: number; y0: number; x1: number; y1: number }
+
+/**
+ * Where QR codes probably are, from their corner squares: three of the same size, two the same distance from the third
+ * and at a right angle to it (a QR's top-left, top-right and bottom-left corners). Each area is the square they span,
+ * plus the half corner square outside the centres and 15% room. For cutting out a QR that zxing cannot even locate.
+ */
+export function qrAreas(g: Uint8ClampedArray, w: number, h: number): Area[] {
+  const seen = cornerSquares(g, w, h), out: Area[] = [];
+  const near = (p: { m: number }, q: { m: number }) => q.m / p.m > 0.6 && q.m / p.m < 1.6;
+  for (const a of seen) for (const [j, b] of seen.entries()) for (const c of seen.slice(j + 1)) {
+    if (a === b || a === c || !near(a, b) || !near(a, c)) continue;
+    const ab = Math.hypot(b.x - a.x, b.y - a.y), ac = Math.hypot(c.x - a.x, c.y - a.y);
+    const cos = ((b.x - a.x) * (c.x - a.x) + (b.y - a.y) * (c.y - a.y)) / (ab * ac);
+    if (ab < 10 * a.m || ab > 200 * a.m || ab / ac < 0.8 || ab / ac > 1.25 || Math.abs(cos) > 0.2) continue;
+    const xs = [a.x, b.x, c.x, b.x + c.x - a.x], ys = [a.y, b.y, c.y, b.y + c.y - a.y], pad = 4 * a.m + 0.15 * ab;
+    const box = { x0: Math.max(0, Math.round(Math.min(...xs) - pad)), y0: Math.max(0, Math.round(Math.min(...ys) - pad)),
+      x1: Math.min(w, Math.round(Math.max(...xs) + pad)), y1: Math.min(h, Math.round(Math.max(...ys) + pad)) };
+    if (!out.some((o) => box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1)) out.push(box);
+  }
+  return out;
+}
+
+/** Every 1:1:3:1:1 match on the page (along a row, confirmed down its column): centre and module size. */
+function cornerSquares(g: Uint8ClampedArray, w: number, h: number): { x: number; y: number; m: number }[] {
   const t = otsuThreshold(g), dark = (x: number, y: number) => g[y * w + x] <= t;
   // Module size if the five runs fit 1:1:3:1:1 (each within half a module, as zxing allows), else 0.
   const fits = (r: number[]) => {
@@ -124,12 +161,5 @@ export function qrCorners(g: Uint8ClampedArray, w: number, h: number): number {
       len = 1;
     }
   }
-  // ponytail: O(n^2) over the corner squares found; a page has a few dozen at most (a dense photo a few hundred).
-  let best = 0;
-  for (const a of seen) {
-    const partners = seen.filter((b) => b !== a && b.m / a.m > 0.6 && b.m / a.m < 1.6
-      && Math.hypot(b.x - a.x, b.y - a.y) >= 10 * a.m && Math.hypot(b.x - a.x, b.y - a.y) <= 200 * a.m).length;
-    best = Math.max(best, partners + 1);
-  }
-  return best;
+  return seen;
 }

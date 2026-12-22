@@ -1,10 +1,22 @@
-import type { Cleanup } from './image';
+import type { Area, Cleanup } from './image';
 import { getDocument, OPS, PDFPageProxy } from 'pdfjs-dist';
 import { findMatches, Gathered, Match, Source } from '../readers/match';
 import { unwrapShcil } from '../readers/shcil-envelope';
 import { StampRow } from './batch';
 
-export type Decode = (image: ImageData, cleanup: Cleanup) => Promise<{ text: string; format: string }[]>;
+export type Decode = (image: ImageData, cleanup: Cleanup, hints?: Area[]) => Promise<{ text: string; format: string; area?: Area }[]>;
+
+/**
+ * Where QR codes were read on earlier pages of this batch, as fractions of the scan's size. A vendor's stamps share one
+ * layout, so a page whose QR cannot be located is cut out there too. Kept per run; the two most recent spots are tried.
+ */
+export class QrSpots {
+  private spots: Area[] = [];
+  add(a: Area): void {
+    this.spots = [a, ...this.spots.filter((s) => !(a.x0 < s.x1 && s.x0 < a.x1 && a.y0 < s.y1 && s.y0 < a.y1))].slice(0, 4);
+  }
+  get(): Area[] { return this.spots.slice(0, 2); }
+}
 /** Fetches a Haryana e-GRAS QR link (through our relay) and returns the soft copy's text. */
 export type Portal = (link: string) => Promise<string>;
 const EGRAS = /^https?:\/\/egrashry\.nic\.in\//i;
@@ -103,34 +115,57 @@ function result(m: Match, status: PageResult['status'], note = ''): PageResult {
 const EMPTY: PageResult = { number: '', numberType: '', system: '', state: '', readFrom: '', status: 'No stamp found', note: '', fields: {} };
 
 /** One page -> its stamp number. Text layer first; codes when there is no trusted text or fields are missing. */
-export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Portal): Promise<PageResult> {
+/** Which reading step found the page's number (empty: none did) and how long each step that ran took, in ms. */
+export interface PageTrace { readBy: string; steps: [step: string, ms: number][] }
+
+export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Portal, trace?: (t: PageTrace) => void, spots?: QrSpots): Promise<PageResult> {
   const ops = await page.getOperatorList({ intent: 'print' }); // same intent as render(): pdf.js parses the page once
   const { text, ocr } = await pageText(page, ops);
   const textMatches = text ? findMatches([{ text, from: ocr ? 'OCR text' : 'Text' }]) : [];
   if (!ocr && textMatches.length > 1) return { ...EMPTY, status: 'Check', note: `${textMatches.length} stamp numbers on one page` };
   const trusted = !ocr && textMatches.length === 1 ? textMatches[0] : null;
-  if (trusted?.fields['stamp_duty']) return result(trusted, 'Renamed'); // complete from text: no rendering needed
+  if (trusted?.fields['stamp_duty']) { trace?.({ readBy: 'text layer', steps: [] }); return result(trusted, 'Renamed'); } // complete from text: no rendering needed
 
   // Before any render(): once a 'print' render finishes, pdf.js frees the page's images and would never hand them over.
   const scans = await embeddedImages(page, ops);
   const scanCopies = scans.map((i) => new ImageData(new Uint8ClampedArray(i.data), i.width, i.height)); // pass 2 hands the originals away
+  // The page drawn at 300 dpi once, for the first read, the quick check and the darkest-colour pass (it used to be drawn
+  // for each). Each use gets a copy, as decode() hands its image over to the worker; the drawing is freed with the page.
+  let drawn300: Promise<ImageData> | undefined;
+  const at300 = async () => { const d = await (drawn300 ??= render(page, 300)); return new ImageData(new Uint8ClampedArray(d.data), d.width, d.height); };
 
-  // Cheapest first, the same order as the Python version; each pass rescued at least one real scan on the golden run.
-  // The embedded pass reads the scan's own pixels (2x bicubic, read as grey and Otsu black/white): pdf.js's page rendering
-  // resamples differently from pdfium and lost QR codes that the scan itself still holds.
-  const passes: (() => Promise<{ text: string; format: string }[]>)[] = [
-    async () => decode(await render(page, 300), 'none'),
+  // Each pass rescued at least one real scan on the golden run. A scanned page starts with its QR area: read off the
+  // scan's own pixels, a clean QR in one go and a dense 200-250 dpi one cut out and enlarged (~0.2-0.4 s), with no page
+  // drawing; drawing a scan at 300 dpi adds no detail. Then the 300 dpi read (all a page without a scan gets first), after
+  // which the quick check stops pages without a code in about 1 s. The scan passes read the scan's own pixels: pdf.js's
+  // page rendering resamples differently from pdfium and lost QR codes that the scan itself still holds.
+  const qrArea: [string, () => Promise<{ text: string; format: string; area?: Area }[]>] =
+    // (A copy goes to the worker: the scan itself is still needed by the 2x pass.)
+    ['QR area', async () => (await Promise.all(scans.map((i) => decode(new ImageData(new Uint8ClampedArray(i.data), i.width, i.height), 'area', spots?.get())))).flat()];
+  // A whole-page scan of 250 dpi or less (the scan has the page's shape): the 600 dpi pass only re-reads the same
+  // pixels, enlarged 3x. On 101 BFL scans at 200 dpi it read none of the 21 pages that reached it (about 30 s), so such
+  // pages skip it. The darkest-colour pass stays: it reads 8 of 10 Telangana e-stamps (coloured Data Matrix) at this dpi.
+  const view = page.getViewport({ scale: 1 }), big = scans[0];
+  const sameShape = big && Math.abs(big.width / big.height - view.width / view.height) < 0.1 * (view.width / view.height);
+  const lowDpi = !!sameShape && (big.width / view.width) * 72 <= 250;
+  const passes: [name: string, run: () => Promise<{ text: string; format: string; area?: Area }[]>][] = [
+    ...(scans.length ? [qrArea] : []),
+    ['300 dpi', async () => decode(await at300(), 'none')],
     // Up to 300 dpi (4300 px covers legal-size stamp paper) the scan is enlarged 2x; a 600 dpi scan is big enough as it is.
-    async () => (await Promise.all(scans.map((i) => decode(i, Math.max(i.width, i.height) <= 4300 ? 'up2' : 'none')))).flat(),
+    ['scan 2x', async () => (await Promise.all(scans.map((i) => decode(i, Math.max(i.width, i.height) <= 4300 ? 'up2' : 'none')))).flat()],
     // Coloured imprints (pink e-franking): the darkest channel turns the ink dark; the 300 dpi page, then the scan itself.
-    async () => [...await decode(await render(page, 300), 'ink'), ...(await Promise.all(scanCopies.map((i) => decode(i, 'ink')))).flat()],
-    async () => decode(await render(page, 600), 'none'),
+    ['darkest colour', async () => [...await decode(await at300(), 'ink'), ...(await Promise.all(scanCopies.map((i) => decode(i, 'ink')))).flat()]],
+    ['600 dpi', async () => decode(await render(page, 600), 'none')],
     // A 600 dpi blur + black/white step used to follow. On the 751-page golden run it found 0 of 472 numbers while
     // holding the most memory (a 600 dpi page plus two copies) on every page without a stamp, so it was removed.
-  ];
+  ].filter(([name]) => !lowDpi || name !== '600 dpi') as typeof passes;
   let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '', quick = false;
-  for (const [i, pass] of passes.entries()) {
+  const steps: [string, number][] = [];
+  let readBy = '';
+  for (const [name, pass] of passes) {
+    const started = performance.now();
     const codes = (await pass()).filter((c) => !DOQFY.test(c.text));
+    steps.push([name, Math.round(performance.now() - started)]);
     links ||= codes.some((c) => /^https?:\/\//i.test(c.text));
     const found = findMatches(await codesToGathered(codes));
     const egras = codes.find((c) => EGRAS.test(c.text))?.text;
@@ -139,14 +174,24 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
       try { found.push(...findMatches([{ text: await portal(egras), from: 'e-GRAS portal' }])); portalNote = 'Read from the e-GRAS portal soft copy'; }
       catch (e) { portalNote = `e-GRAS portal could not be read: ${(e as Error).message}`; }
     }
-    if (found.some(strong)) { codeMatches = found.filter(strong); break; }
-    if (!fallback.length) fallback = found;
+    if (found.some(strong)) {
+      codeMatches = found.filter(strong); readBy = name;
+      const spot = codes.find((c) => c.area)?.area; // DOQFY's own QR is already filtered out of codes
+      if (spot) spots?.add(spot);
+      break;
+    }
+    if (!fallback.length) { fallback = found; if (found.length) readBy = name; }
     if (trusted) break; // trusted text: one cheap pass to fill in fields, never the slow ones
     // Nothing at all after the 300 dpi read (no code, not even DOQFY's, and no number in the OCR text): one cheap look
     // for anything code-like before the slow steps (~5 s). Agreement pages without a stamp stop here in about 1 s.
-    if (i === 0 && !codes.length && !textMatches.length && !(await decode(await render(page, 300), 'look')).length) { quick = true; break; }
+    if (name === '300 dpi' && !codes.length && !textMatches.length) {
+      const lookStarted = performance.now(), signs = (await decode(await at300(), 'look')).length;
+      steps.push(['quick check', Math.round(performance.now() - lookStarted)]);
+      if (!signs) { quick = true; break; }
+    }
   }
   if (!codeMatches.length) codeMatches = fallback;
+  trace?.({ readBy: readBy || (quick ? 'quick check: no code' : ''), steps });
 
   if (codeMatches.length > 1) return { ...EMPTY, status: 'Check', note: `${codeMatches.length} stamp numbers on one page` };
   const code = codeMatches[0];
