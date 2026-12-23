@@ -179,7 +179,7 @@ Every page goes through the same three steps:
 - **History:** every batch (numbers, party names and other fields; never the PDFs) is kept in this browser's
   IndexedDB for 14 days, on this computer only, unless History is turned off. Past batches are view only. A number
   already in another batch is marked "Already in …" (a warning; the page is still renamed), except when it is the
-  same scan read again (same file name, size and page). If storage is full, reading pauses until the history
+  same folder read again (same folder, file name, size and page). If storage is full, reading pauses until the history
   is saved as CSV and cleared, or turned off.
 - **Stamp type** (Auto, or Telangana e-franking; back to Auto for each new batch, kept for its resume): Telangana only
   moves the darkest-colour step to right after the QR area. Every other step still follows, so a wrong choice costs time, not stamps.

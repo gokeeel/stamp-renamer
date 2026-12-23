@@ -8,7 +8,7 @@ const LOW_SPACE = 20 * 1024 * 1024;
 const SWITCH = 'stamp-renamer.history';
 
 export interface Hit { batch: Summary; row: StampRow }
-export interface PastScan { name: string; at: number; file: string; size: number; page: number }
+export interface PastScan { name: string; at: number; path: string; size: number; page: number }
 
 const wait = <T>(r: IDBRequest<T>) => new Promise<T>((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
 const isFull = (e: unknown) => (e as Error)?.name === 'QuotaExceededError';
@@ -145,7 +145,7 @@ export class HistoryService {
         if (b.id === exceptId) return;
         const size = new Map(b.files.map((f) => [f.path, f.size]));
         for (const r of b.rows) if (r.number) {
-          const scan = { name: b.name, at: b.at, file: r.file, size: size.get(r.path) ?? 0, page: r.page };
+          const scan = { name: b.name, at: b.at, path: r.path, size: size.get(r.path) ?? 0, page: r.page };
           const list = out.get(r.number);
           if (list) list.push(scan); else out.set(r.number, [scan]);
         }
@@ -176,8 +176,9 @@ export class HistoryService {
   }
 }
 
-/** The warning for a number read before. The same scan read again (same file, size and page) is not a second use of the stamp. */
+/** The warning for a number read before. Quiet only when the same folder is read again (same folder,
+ *  file, size and page): the same file copied into another folder, or chosen on its own, is what a person needs to hear about. */
 export function seenBefore(past: Map<string, PastScan[]>, r: StampRow, size: number): string | undefined {
-  const hit = r.number ? past.get(r.number)?.find((p) => !(p.file === r.file && p.page === r.page && p.size === size)) : undefined;
+  const hit = r.number ? past.get(r.number)?.find((p) => !(p.path.includes('/') && p.path === r.path && p.page === r.page && p.size === size)) : undefined;
   return hit && `Already in ${hit.name}, ${new Date(hit.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`;
 }

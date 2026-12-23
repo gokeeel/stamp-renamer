@@ -80,11 +80,18 @@ describe('errors by reason', () => {
 });
 
 describe('seenBefore (the same stamp in an earlier batch)', () => {
-  const past = new Map([['N1', [{ name: 'BFL-PB', at: Date.UTC(2026, 11, 22, 6), file: 'a.pdf', size: 10, page: 1 }]]]);
-  it('warns for another scan with the same number, not for the same scan read again', () => {
-    expect(seenBefore(past, row(1, 'z.pdf', 1, 1, { number: 'N1' }), 10)).toBe('Already in BFL-PB, 22 Dec');
-    expect(seenBefore(past, row(1, 'a.pdf', 1, 1, { number: 'N1' }), 10)).toBeUndefined();
+  const past = new Map([['N1', [{ name: 'BFL-PB', at: Date.UTC(2026, 11, 22, 6), path: 'BFL-PB/a.pdf', size: 10, page: 1 }]]]);
+  it('warns for another scan with the same number, not for the same folder read again', () => {
+    expect(seenBefore(past, row(1, 'BFL-PB/z.pdf', 1, 1, { number: 'N1' }), 10)).toBe('Already in BFL-PB, 22 Dec');
+    expect(seenBefore(past, row(1, 'BFL-PB/a.pdf', 1, 1, { number: 'N1' }), 10)).toBeUndefined();
     expect(seenBefore(past, row(1, 'z.pdf', 1, 1, { number: '' }), 10)).toBeUndefined();
+  });
+
+  it('warns for the very same file when it sits in another folder, or was chosen on its own', () => {
+    expect(seenBefore(past, row(1, 'Manipur/a.pdf', 1, 1, { number: 'N1' }), 10)).toBe('Already in BFL-PB, 22 Dec');
+    expect(seenBefore(past, row(1, 'a.pdf', 1, 1, { number: 'N1' }), 10)).toBe('Already in BFL-PB, 22 Dec');
+    const loose = new Map([['N1', [{ name: 'Files', at: Date.UTC(2026, 11, 22, 6), path: 'a.pdf', size: 10, page: 1 }]]]);
+    expect(seenBefore(loose, row(1, 'a.pdf', 1, 1, { number: 'N1' }), 10)).toBe('Already in Files, 22 Dec');
   });
 });
 
