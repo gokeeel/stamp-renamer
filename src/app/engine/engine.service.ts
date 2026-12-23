@@ -1,19 +1,25 @@
-import { Injectable, signal } from '@angular/core';
-import { GlobalWorkerOptions, PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
-import { finalise, StampRow } from './batch';
+import { computed, inject, Injectable, signal } from '@angular/core';
+import { PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
+import { finalise, StampRow, StampType } from './batch';
+import { BarcodeReaders } from './barcode-readers';
+import { Cause, causeOf, ReaderStopped } from './errors';
+import { HistoryService, lockName, PastScan, seenBefore } from './history.service';
 import { Decode, openPdf, pdfText, Portal, QrSpots, readPage, render } from './page-reader';
-import type { DecodeReply } from './barcode.worker';
-import { carryOver, forgetBatch, loadBatch, saveBatch, savedLanes, saveLanes } from './resume';
+import { loadPdfReader } from './pdf-reader';
+import { Batch, InputFile, planResume, savedLanes, saveLanes, signatureOf, SLOT, summarise } from './resume';
 import { hasExtension, viaExtension } from './egras-extension';
 
-GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
-
-export interface InputFile { file: File; path: string }
+export type { InputFile } from './resume';
 /** fileNo = files opened so far; done / pages = pages finished / pages found so far. */
 export interface Progress { running: boolean; file: string; fileNo: number; files: number; done: number; pages: number; startedAt: number; finishedAt: number; cancelled: boolean }
 
 /** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
-interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string }
+interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string; cause?: Cause }
+
+/** A page still unread after this long means the PDF reader died without a word (the slowest real page takes about 30 s). */
+const STUCK_MS = 4 * 60_000;
+/** The list is saved this often while reading, so a closed tab loses a couple of seconds of work at most. */
+const SAVE_MS = 2000;
 
 /** Which step read each page, and each step's time: collected only when a test run sets window.stampSteps = [] first. */
 const STEP_LOG = (globalThis as { stampSteps?: unknown[] }).stampSteps;
@@ -21,6 +27,15 @@ const STEP_LOG = (globalThis as { stampSteps?: unknown[] }).stampSteps;
 // Pages read at once: the person's choice (Memory use), else 2; a PC under 4 GB starts at 1.
 // Chrome reports RAM rounded down and capped at 8 GB.
 const RAM_GB = (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory ?? 8;
+
+/** Fails when the PDF reader has gone silent, instead of waiting for it forever. */
+async function inTime<T>(work: Promise<T>, limit: () => number = () => STUCK_MS): Promise<T> {
+  let timer = 0;
+  const stuck = new Promise<never>((_, fail) => {
+    timer = window.setTimeout(() => { if (limit() !== Infinity) fail(new ReaderStopped('The PDF reader stopped answering')); }, STUCK_MS);
+  });
+  try { return await Promise.race([work, stuck]); } finally { clearTimeout(timer); }
+}
 
 @Injectable({ providedIn: 'root' })
 export class EngineService {
@@ -30,8 +45,16 @@ export class EngineService {
   setLanes(n: number): void { saveLanes(n); this.lanes.set(n); }
   readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0, finishedAt: 0, cancelled: false });
   private cancelled = false;
-  /** This run's files, and a pending save of its rows (so a closed tab can carry on). */
-  private inputs: InputFile[] = [];
+  private readonly history = inject(HistoryService);
+  /** The batch on screen, without its rows (those are `rows`). */
+  private readonly batch = signal<Omit<Batch, 'rows'> | null>(null);
+  private readonly whole = computed<Batch | null>(() => { const b = this.batch(); return b && { ...b, rows: this.rows() }; });
+  /** The batch on screen as a History line: files left, failures, what Resume would read. */
+  readonly summary = computed(() => { const b = this.whole(); return b && summarise(b); });
+  /** Something the person should know about the last start or resume (it did not start, files were missing…). */
+  readonly notice = signal('');
+  /** Stamp numbers in past batches, read once when a run starts. */
+  private past = new Map<string, PastScan[]>();
   private saveTimer = 0;
   /** Original files by path, for the ZIP and the page preview. Never leaves the browser. */
   readonly files = new Map<string, File>();
@@ -49,93 +72,158 @@ export class EngineService {
     return job;
   };
 
-  /** One barcode worker per lane, so pages are decoded in parallel. */
-  private decoders: Decode[] = [];
   /** Where QR codes sat on this run's pages so far, shared by every lane. */
   private spots = new QrSpots();
-  private workers: Worker[] = [];
-
-  private newDecoder(): Decode {
-    const worker = new Worker(new URL('./barcode.worker', import.meta.url), { type: 'module' });
-    this.workers.push(worker);
-    const pending = new Map<number, (r: DecodeReply) => void>();
-    let nextId = 0;
-    worker.onmessage = ({ data }: MessageEvent<DecodeReply>) => { pending.get(data.id)?.(data); pending.delete(data.id); };
-    return (image, cleanup, hints) => new Promise((resolve, reject) => {
-      const id = ++nextId;
-      pending.set(id, (r) => (r.error ? reject(new Error(`Barcode reader failed: ${r.error}`)) : resolve(r.codes)));
-      worker.postMessage({ id, image, cleanup, hints }, [image.data.buffer]);
-    });
-  }
-
-  clear(): void { this.rows.set([]); this.files.clear(); }
 
   /** Drop a row (a page) from the results and every export, then re-run the batch rules: its duplicate twin is freed. */
   remove(id: number): void {
+    const gone = this.rows().find((r) => r.id === id);
+    if (gone) this.batch.update((b) => b && { ...b, removed: [...b.removed, { id, pages: gone.pages }] });
     this.rows.update((rows) => finalise(rows.filter((r) => r.id !== id)));
+    this.saveSoon();
   }
 
   /** Apply a person's correction to one row, then re-run the batch rules (duplicates, names). */
   edit(id: number, change: (r: StampRow) => StampRow): void {
-    this.rows.update((rows) => finalise(rows.map((r) => (r.id === id ? change(r) : r))));
+    this.rows.update((rows) => finalise(rows.map((r) => (r.id === id ? this.withSeen(change(r)) : r))));
+    this.saveSoon();
   }
 
-  /** Reads every page. Pages of unchanged files already read by an unfinished earlier run (closed tab) are kept, not re-read. */
-  async run(inputs: InputFile[]): Promise<void> {
+  private withSeen(r: StampRow): StampRow {
+    return { ...r, seen: seenBefore(this.past, r, this.files.get(r.path)?.size ?? 0) };
+  }
+
+  /** Reads a new batch from the start. */
+  async start(name: string, inputs: InputFile[], type: StampType = 'auto'): Promise<void> {
+    const files = inputs.map(({ path, file }) => ({ path, size: file.size })), signature = signatureOf(files), at = Date.now();
+    const batch: Batch = { id: crypto.randomUUID(), name, type, at, updatedAt: at, signature, files, removed: [], rows: [],
+      runAgain: this.history.batches().some((b) => b.signature === signature) };
+    await this.run(batch, new Map(inputs.map((i) => [i.path, i.file])));
+  }
+
+  /** Can the batch on screen carry on with the files this tab still holds? Not when one of them was moved or changed. */
+  canResumeHere(): boolean {
+    const b = this.whole();
+    if (!b || b.rows.some((r) => r.cause === 'moved')) return false;
+    const plan = planResume(b, this.held());
+    return plan.work && !plan.missing;
+  }
+  private held = (): InputFile[] => [...this.files].map(([path, file]) => ({ path, file }));
+
+  /** Reads only what failed or was never read, and adds it to the same batch. No files given: the ones this tab still holds. */
+  async resume(id: string, chosen?: InputFile[]): Promise<void> {
+    if (this.progress().running) return;
+    this.notice.set('');
+    const batch = this.whole()?.id === id ? this.whole()! : await this.history.get(id);
+    if (!batch) return this.notice.set('This batch is no longer in the history.');
+    const plan = planResume(batch, chosen ?? this.held());
+    if (!plan.files.size) return this.notice.set(`None of those files belong to ${batch.name}. Choose the folder it was read from.`);
+    if (!plan.work) return this.notice.set(`Nothing in those files needs reading again for ${batch.name}. Fixed files must replace the old ones under the same name.`);
+    const some = (n: number) => `${n} file${n > 1 ? 's' : ''}`;
+    const notes = [plan.missing ? `${some(plan.missing)} of this batch still to be read ${plan.missing > 1 ? 'were' : 'was'} not among those chosen, or changed since.` : '',
+      chosen && plan.extra ? `${some(plan.extra)} chosen but not part of this batch: not read. Start a new batch for ${plan.extra > 1 ? 'them' : 'it'}.` : ''].filter(Boolean).join(' ');
+    // Chosen again from disk, the other files come too, so preview and ZIP work for the whole batch.
+    await this.run({ ...batch, files: plan.batchFiles, rows: plan.kept }, plan.files, notes);
+  }
+
+  private async run(batch: Batch, files: Map<string, File>, notes = ''): Promise<void> {
+    if (this.progress().running) return;
+    const idle = this.progress();
+    this.notice.set('');
     this.cancelled = false;
-    this.spots = new QrSpots(); // QR positions are learned per batch: a new batch may be another vendor's layout
-    this.inputs = inputs;
-    this.previewWorker ??= new PDFWorker();
-    const kept = carryOver(loadBatch(), inputs);
-    this.rows.set(finalise(kept));
-    this.progress.set({ running: true, file: '', fileNo: 0, files: inputs.length, done: kept.filter((r) => r.page).length, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
-    const lanes = this.lanes();
-    while (this.decoders.length > lanes) { this.workers.pop()!.terminate(); this.decoders.pop(); } // fewer lanes: free their memory
-    while (this.decoders.length < lanes) this.decoders.push(this.newDecoder());
-    const jobs = this.jobs(inputs, kept); // an async generator queues concurrent next() calls, so lanes share it safely
-    try { await Promise.all(this.decoders.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); })); }
-    finally {
-      clearTimeout(this.saveTimer); this.saveTimer = 0; // 0, or the next run would never save
-      // Give the barcode readers' memory back (hundreds of MB after a big batch): reviewing needs none of it.
-      this.workers.forEach((w) => w.terminate()); this.workers = []; this.decoders = [];
-      if (this.cancelled) saveBatch(this.rows(), inputs); else forgetBatch(); // finished: nothing left to carry on
-      this.progress.update((s) => ({ ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled }));
+    this.progress.set({ running: true, file: 'Getting the reader ready…', fileNo: 0, files: batch.files.length, done: 0, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
+    const readers = new BarcodeReaders();
+    let lanes: Decode[];
+    try {
+      // Everything reading needs is in memory before the first page, so an internet cut later cannot stop the batch.
+      await loadPdfReader();
+      lanes = await readers.lanes(this.lanes());
+      void import('../export/zip').catch(() => {}); // so is the ZIP maker, for exporting afterwards
+    } catch {
+      readers.close();
+      this.progress.set({ ...idle, running: false });
+      return this.notice.set('The reader could not be downloaded, so nothing was read. Check the internet connection and try again.');
+    }
+    let began = false;
+    const read = async () => {
+      began = true;
+      clearTimeout(this.saveTimer); this.saveTimer = 0;
+      if (this.whole() && this.batch()!.id !== batch.id) await this.saveNow(); // the batch being replaced: its last corrections
+      await this.history.begin(batch.id);
+      this.past = await this.history.pastNumbers(batch.id);
+      this.spots = new QrSpots(); // QR positions are learned per batch: a new batch may be another vendor's layout
+      const { rows, ...rest } = batch;
+      this.files.clear();
+      files.forEach((file, path) => this.files.set(path, file));
+      this.batch.set(rest);
+      this.rows.set(finalise(rows));
+      this.notice.set(notes);
+      this.progress.update((s) => ({ ...s, file: '', done: rows.filter((r) => r.page).length }));
+      await this.saveNow(); // at once, so even a tab closed in the first seconds is offered for Resume
+      const jobs = this.jobs(batch); // an async generator queues concurrent next() calls, so lanes share it safely
+      await Promise.all(lanes.map(async (decode) => { for await (const job of jobs) await this.process(job, decode); }));
+    };
+    try {
+      // The lock marks the batch as being read, so a second tab cannot resume it at the same time.
+      if (navigator.locks) await navigator.locks.request(lockName(batch.id), { ifAvailable: true }, async (lock) => {
+        if (lock) await read(); else this.notice.set(`${batch.name} is being read in another tab.`);
+      });
+      else await read();
+    } finally {
+      readers.close(); // reviewing needs none of their memory
+      this.progress.update((s) => (began ? { ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled } : { ...idle, running: false }));
+      await this.saveNow();
+      void this.history.refresh();
     }
   }
 
-  /** The unfinished batch a closed tab left behind, if any. */
-  unfinished(): { pages: number; at: number } | null {
-    const saved = loadBatch();
-    return saved?.rows.length ? { pages: saved.rows.filter((r) => r.page).length, at: saved.at } : null;
+  private saveSoon(): void {
+    if (!this.saveTimer) this.saveTimer = window.setTimeout(() => void this.saveNow(), SAVE_MS);
   }
-
-  forgetUnfinished(): void { forgetBatch(); }
+  /** Saves the batch on screen; also called again once the person has made room for it. */
+  async saveNow(): Promise<void> {
+    clearTimeout(this.saveTimer); this.saveTimer = 0;
+    const b = this.whole();
+    if (b) await this.history.save({ ...b, updatedAt: Date.now() });
+  }
 
   /** Stop after the pages being read right now; rows already read stay. */
   cancel(): void { this.cancelled = true; }
 
   /** Pages in file order. A PDF stays open until its last page is read, then it is freed. */
-  private async *jobs(inputs: InputFile[], kept: StampRow[]): AsyncGenerator<Job> {
-    const done = new Set(kept.map((r) => r.id));
-    for (const [k, { file, path }] of inputs.entries()) {
+  private async *jobs(batch: Batch): AsyncGenerator<Job> {
+    const done = new Set([...batch.rows.map((r) => r.id), ...batch.removed.map((r) => r.id)]);
+    const known = new Map<string, { n: number; pages: number }>(); // pages settled so far, per file
+    for (const { id, page, path, pages } of [...batch.rows, ...batch.removed.map((r) => ({ ...r, page: r.id % SLOT, path: batch.files[Math.floor(r.id / SLOT) - 1].path }))]) {
+      if (!page) { done.add(id); continue; }
+      const k = known.get(path) ?? { n: 0, pages };
+      k.n++; known.set(path, k);
+    }
+    for (const [k, { path }] of batch.files.entries()) {
       if (this.cancelled) return;
-      this.files.set(path, file);
+      const file = this.files.get(path), mine = known.get(path), seq = (k + 1) * SLOT;
       this.progress.update((s) => ({ ...s, file: path, fileNo: k + 1 }));
-      const base = { file: file.name, path, page: 0, pages: 0 }, seq = (k + 1) * 100_000; // ponytail: < 100,000 pages per PDF
-      const mine = kept.filter((r) => r.path === path);
-      if (mine.some((r) => !r.page)) continue; // the file itself failed last time: its Error row is kept
-      if (mine.length && mine.length === mine[0].pages) { this.progress.update((s) => ({ ...s, pages: s.pages + mine.length })); continue; } // all read
-      if (!/\.pdf$/i.test(file.name)) { yield { seq, base, error: 'Not a PDF' }; continue; }
+      if (done.has(seq)) continue; // the file itself failed and trying again would not help: its Error row is kept
+      if (mine && (mine.n >= mine.pages || !file)) { this.progress.update((s) => ({ ...s, pages: s.pages + mine.n })); continue; }
+      if (!file) continue; // not chosen this time: still to be read
+      const base = { file: file.name, path, page: 0, pages: 0 };
+      if (!/\.pdf$/i.test(file.name)) { yield { seq, base, error: 'Not a PDF', cause: 'notpdf' }; continue; }
+      await this.history.room();
       let task: ReturnType<typeof openPdf> | undefined, pdf: PDFDocumentProxy;
-      try { task = openPdf(new Uint8Array(await file.arrayBuffer())); pdf = await task.promise; } catch (e) {
-        await task?.destroy();
-        yield { seq, base, error: (e as Error)?.name === 'PasswordException' ? 'Password-protected PDF' : `PDF could not be opened: ${(e as Error)?.message ?? e}` };
+      try {
+        task = openPdf(new Uint8Array(await file.arrayBuffer()));
+        pdf = await inTime(task.promise);
+        if (!pdf.numPages) throw new Error('it has no pages');
+      } catch (e) {
+        void task?.destroy().catch(() => {});
+        const cause = causeOf(e);
+        yield { seq, base, cause, error: cause === 'locked' ? 'Password-protected PDF' : `PDF could not be opened: ${(e as Error)?.message ?? e}` };
         continue;
       }
       const n = pdf.numPages;
-      if (!n) { await task!.destroy(); continue; }
       this.progress.update((s) => ({ ...s, pages: s.pages + n }));
-      let left = n - mine.length;
+      let left = 0;
+      for (let p = 1; p <= n; p++) if (!done.has(seq + p)) left++;
       const release = () => { if (--left === 0) void task!.destroy(); }; // frees the worker's copy of the PDF
       for (let p = 1; p <= n; p++) {
         if (this.cancelled) { // free the PDF once the pages already handed out are read; nobody reads the rest
@@ -143,24 +231,39 @@ export class EngineService {
           if (!left) void task!.destroy();
           return;
         }
-        if (done.has(seq + p)) continue; // read before the tab closed
+        if (done.has(seq + p)) continue; // read before, or removed by a person
         yield { seq: seq + p, base: { ...base, page: p, pages: n }, pdf, release };
       }
     }
   }
 
-  private async process({ seq, base, pdf, release, error }: Job, decode: Decode): Promise<void> {
+  private async process({ seq, base, pdf, release, error, cause }: Job, decode: Decode): Promise<void> {
+    await this.history.room(); // storage full: wait here until the person has decided
     if (this.cancelled) return release?.(); // handed out just before Cancel: not read
-    if (error || !pdf) return this.add(seq, { ...base, status: 'Error', note: error ?? '' });
+    if (error || !pdf) return this.add(seq, { ...base, status: 'Error', note: error ?? '', cause });
     try {
-      const page = await pdf.getPage(base.page);
-      try { this.add(seq, { ...base, ...(await readPage(page, decode, this.portal, (t) => STEP_LOG?.push({ path: base.path, page: base.page, ...t }), this.spots)) }); } finally { page.cleanup(); }
-    } catch (e) {
-      this.add(seq, { ...base, status: 'Error', note: `Page could not be read: ${e}` });
+      for (let again = false; ; again = true) {
+        try { this.add(seq, { ...base, ...await this.readOne(pdf, base, decode) }); break; }
+        catch (e) {
+          if (!again && e instanceof ReaderStopped && !this.cancelled) continue; // a fresh reader takes over: the page gets a second try
+          this.add(seq, { ...base, status: 'Error', note: `Page could not be read: ${(e as Error)?.message ?? e}`, cause: causeOf(e) });
+          break;
+        }
+      }
     } finally {
       release!();
       this.progress.update((s) => ({ ...s, done: s.done + 1 }));
     }
+  }
+
+  private async readOne(pdf: PDFDocumentProxy, base: Job['base'], decode: Decode) {
+    const page = await inTime(pdf.getPage(base.page));
+    // A Haryana page waits its turn for the government site, however long that takes: no time limit for it.
+    let limit = STUCK_MS;
+    const portal: Portal = (link) => { limit = Infinity; return this.portal(link); };
+    try {
+      return await inTime(readPage(page, decode, portal, (t) => STEP_LOG?.push({ path: base.path, page: base.page, ...t }), this.spots, this.batch()?.type), () => limit);
+    } finally { page.cleanup(); }
   }
 
   /** One PDF reader kept for every preview, loaded when a run starts. A new one per preview is downloaded from the site
@@ -171,6 +274,7 @@ export class EngineService {
   async preview(path: string, pageNo: number): Promise<ImageData | null> {
     const file = this.files.get(path);
     if (!file || !pageNo) return null;
+    await loadPdfReader();
     const task = openPdf(new Uint8Array(await file.arrayBuffer()), this.previewWorker ??= new PDFWorker());
     try { return await render(await (await task.promise).getPage(pageNo), 110); } finally { await task.destroy(); }
   }
@@ -178,7 +282,7 @@ export class EngineService {
   /** Pages finish out of order; seq (file, then page) keeps the list in file order and doubles as the row id. */
   private add(seq: number, r: Partial<StampRow> & Pick<StampRow, 'file' | 'path' | 'page' | 'pages' | 'status'>): void {
     const row: StampRow = { number: '', numberType: '', system: '', state: '', readFrom: '', note: '', newName: '', fields: {}, ...r, id: seq };
-    this.rows.update((rows) => finalise([...rows, row].sort((a, b) => a.id - b.id)));
-    if (!this.saveTimer) this.saveTimer = window.setTimeout(() => { this.saveTimer = 0; saveBatch(this.rows(), this.inputs); }, 1000);
+    this.rows.update((rows) => finalise([...rows, this.withSeen(row)].sort((a, b) => a.id - b.id)));
+    this.saveSoon();
   }
 }

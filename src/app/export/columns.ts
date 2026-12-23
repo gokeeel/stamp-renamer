@@ -1,6 +1,6 @@
 import { StampRow } from '../engine/batch';
 
-type Column = { header: string; value: (r: StampRow) => string | number };
+export type Column = { header: string; value: (r: StampRow) => string | number };
 
 /** Details every stamp system can carry, shown once under one plain name. Each lists the field keys it is read from. */
 const COMMON: [string, string[]][] = [
@@ -35,7 +35,7 @@ export function columns(rows: StampRow[]): Column[] {
   // instead of a column each that is empty for most rows.
   const other = (r: StampRow) => Object.keys(r.fields).filter((k) => !HIDDEN.has(k) && oneLine(r.fields[k])).sort()
     .map((k) => `${title(k)}: ${oneLine(r.fields[k])}`).join('; ');
-  return [...fixed, ...common, { header: 'Note', value: (r) => r.note }, { header: 'Other details', value: other }];
+  return [...fixed, ...common, { header: 'Note', value: (r) => [r.note, r.seen].filter(Boolean).join('. ') }, { header: 'Other details', value: other }];
 }
 
 /** Text from a document must never run as a spreadsheet formula. */

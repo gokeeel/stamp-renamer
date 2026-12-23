@@ -175,9 +175,24 @@ Every page goes through the same three steps:
 - **Memory:** 2 pages are read at once (1 on PCs Chrome reports under 4 GB) and released after reading.
   The ZIP is built only when the user clicks Export.
 - **Leaving the page** while processing runs triggers a "Leave site?" warning. If the tab still closes or
-  crashes, the rows read so far (numbers, party names and other fields; never the PDFs) stay in this
-  browser's local storage until the batch finishes or the user clicks Discard. Choosing the same folder
-  again reads only the pages not read yet; a file whose size changed is read again.
+  crashes, the batch is in History (saved every 2 s) and can be resumed.
+- **History:** every batch (numbers, party names and other fields; never the PDFs) is kept in this browser's
+  IndexedDB for 14 days, on this computer only, unless History is turned off. Past batches are view only. A number
+  already in another batch is marked "Already in …" (a warning; the page is still renamed), except when it is the
+  same scan read again (same file name, size and page). If storage is full, reading pauses until the history
+  is saved as CSV and cleared, or turned off.
+- **Stamp type** (Auto, or Telangana e-franking; back to Auto for each new batch, kept for its resume): Telangana only
+  moves the darkest-colour step to right after the QR area. Every other step still follows, so a wrong choice costs time, not stamps.
+- **Last step, the app's own QR decoder** (`qr-decode.ts`): for a dense SHCIL QR (version 19 or 20) that nothing else
+  read. It marks unclear squares for the error correction, and fills in the bytes shared by the stamps already read in
+  this batch (needs three; memory only). A result counts only if SHCIL's gzip checksum passes.
+- **Why no number** (`why` on the row, also in its Note): nothing could be read, code without a number, web link only,
+  portal unreachable, DOQFY sticker only, or no code. Counted above the table, so work goes to the commonest reason.
+- **Resume** reads only pages that failed for a passing reason (`engine/errors.ts`) and files not finished, and adds
+  them to the same batch; pages already read are never replaced. In the same tab it is one click; after the tab
+  was closed the browser needs the folder to be chosen again.
+- **Internet cuts:** the PDF reader, its image decoders, the barcode readers and one spare are in memory before the first
+  page is read, so only Haryana's e-GRAS lookups need the internet afterwards.
 - **Vendor list:** any PDF with text, Excel (.xlsx), CSV or text file is read on the page and compared
   with the scanned numbers. A scanned list (no text layer) and old .xls files are refused with a message. "Missing" lists only
   numbers a rule recognises without a label (SHCIL `IN-…`, Bihar `BR…`); other systems still match.

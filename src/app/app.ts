@@ -1,7 +1,11 @@
 import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, ElementRef, HostListener, inject, signal, viewChild } from '@angular/core';
 import { EngineService, InputFile } from './engine/engine.service';
-import { cleanNumber, confirmNumber, editNumber, StampRow } from './engine/batch';
+import { HistoryService } from './engine/history.service';
+import { signatureOf, Summary, unfinished } from './engine/resume';
+import { ErrorPanel } from './ui/error-panel';
+import { HistoryView, saveHistoryCsv } from './ui/history-view';
+import { cleanNumber, confirmNumber, editNumber, hasStatus, SEEN, StampRow, StampType, whyCounts } from './engine/batch';
 import { download, fromDrop, fromInput, isClutter } from './files';
 import { NumberEdit, StampTable } from './ui/stamp-table';
 import { Odometer } from './ui/odometer';
@@ -12,13 +16,15 @@ import { fileText, vendorCheck } from './engine/vendor';
 
 @Component({
   selector: 'app-root',
-  imports: [StampTable, SheetView, DatePipe, Odometer],
+  imports: [StampTable, SheetView, DatePipe, Odometer, ErrorPanel, HistoryView],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class App {
   protected readonly engine = inject(EngineService);
+  protected readonly history = inject(HistoryService);
+  protected readonly tab = signal<'batch' | 'history'>('batch');
   protected readonly rows = this.engine.rows;
   protected readonly progress = this.engine.progress;
   protected readonly view = signal<'table' | 'sheet'>('table');
@@ -29,7 +35,7 @@ export class App {
     setTimeout(() => document.querySelector('.details')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
   /** The pages the card filter leaves: what Sheet view shows and what Export writes. */
-  protected readonly shownRows = computed(() => { const s = this.statusFilter(); return s ? this.rows().filter((r) => r.status === s) : this.rows(); });
+  protected readonly shownRows = computed(() => { const s = this.statusFilter(); return s ? this.rows().filter((r) => hasStatus(r, s)) : this.rows(); });
   protected readonly filterLabel = computed(() => this.tiles().find((t) => t.status && t.status === this.statusFilter())?.label ?? '');
   /** Memory use stops: green while it's light on RAM, violet in the middle, amber at the heavy end. */
   protected readonly memStops = [
@@ -48,13 +54,25 @@ export class App {
   protected readonly exportOpen = signal(false);
   protected readonly exporting = signal('');
   protected readonly dragging = signal(false);
+  protected readonly whys = computed(() => whyCounts(this.rows()));
   protected readonly batchName = signal('stamps');
+  /** For the next new batch only: it goes back to Auto once that batch starts, so it is never left on by mistake. */
+  protected readonly stampType = signal<StampType>('auto');
   protected readonly preview = signal<StampRow | null>(null);
   /** Why the page could not be shown, instead of a silent blank or the page before it. */
   protected readonly previewError = signal('');
   protected readonly zoom = signal(1);
-  /** Rows a closed tab left behind; choosing the same folder again carries on from them. */
-  protected readonly unfinished = signal(this.engine.unfinished());
+  /** The newest batch that was cut short, offered when the page opens and nothing is on screen yet. */
+  protected readonly unfinished = computed(() => (this.rows().length || this.progress().running || this.offerClosed() ? undefined
+    : this.history.batches().find((b) => unfinished(b) && !this.history.running().has(b.id))));
+  protected readonly offerClosed = signal(false);
+  /** A question in the middle of the page: choose the batch's files again, or carry on with a folder already half read. */
+  protected readonly ask = signal<{ kind: 'pick'; batch: Summary } | { kind: 'again'; batch: Summary; files: InputFile[] } | null>(null);
+  /** Storage full: the history CSV has been saved, so the old batches may be cleared. */
+  protected readonly historySaved = signal(false);
+  protected readonly stillFull = signal(false);
+  /** PDFs this tab does not hold (a batch resumed with only some of its files): they cannot go into the ZIP. */
+  protected readonly notInZip = computed(() => (this.exportOpen() ? new Set(this.shownRows().filter((r) => r.newName && !this.engine.files.has(r.path)).map((r) => r.path)).size : 0));
   /** Review mode: the pages that need a person, fixed when it starts so a corrected page does not shift the list. */
   protected readonly review = signal<number[]>([]);
   protected readonly reviewAt = signal(0);
@@ -74,7 +92,7 @@ export class App {
   private readonly now = signal(Date.now());
 
   protected readonly tiles = computed(() => {
-    const rows = this.rows(), n = (s: string) => rows.filter((r) => r.status === s).length;
+    const rows = this.rows(), n = (s: string) => rows.filter((r) => hasStatus(r, s)).length;
     return [
       { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file', tone: '', status: '' },
       { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle', tone: 'ok', status: 'Renamed' },
@@ -82,6 +100,7 @@ export class App {
       { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn', status: 'Check' },
       { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn', status: 'No stamp found' },
       { label: 'Errors', value: n('Error'), icon: 'bx-x-circle', tone: 'bad', status: 'Error' },
+      ...(this.history.on() ? [{ label: SEEN, value: n(SEEN), icon: 'bx-history', tone: 'warn', status: SEEN }] : []),
     ];
   });
   protected readonly elapsed = computed(() => {
@@ -115,7 +134,7 @@ export class App {
   }
   protected readonly cleanNumber = cleanNumber;
   @HostListener('document:keydown.escape')
-  protected closeOnEscape() { this.exportOpen.set(false); }
+  protected closeOnEscape() { this.exportOpen.set(false); this.ask.set(null); }
 
   protected async onDrop(e: DragEvent) {
     e.preventDefault();
@@ -134,12 +153,57 @@ export class App {
     const files = inputs.filter((i) => !isClutter(i.path)).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
     if (!files.length || this.progress().running) return;
     if (ask && !confirm(`Read ${files.length} file${files.length > 1 ? 's' : ''} on this computer? Nothing is uploaded.`)) return;
-    this.batchName.set(files[0].path.includes('/') ? files[0].path.split('/')[0] : 'stamps');
-    this.engine.clear();
-    this.preview.set(null);
-    this.unfinished.set(null);
-    this.engine.run(files);
+    // The same files, cut short earlier: carry on rather than read everything again, if the person wants.
+    const signature = signatureOf(files.map(({ path, file }) => ({ path, size: file.size })));
+    const half = this.history.batches().find((b) => b.signature === signature && unfinished(b));
+    if (half) return this.ask.set({ kind: 'again', batch: half, files });
+    this.read(files);
   }
+
+  protected read(files: InputFile[]) {
+    const folder = files[0].path.includes('/') ? files[0].path.split('/')[0] : '';
+    this.beginRun(folder || 'stamps');
+    // Single files have no folder to be known by in History, so the first file names them.
+    void this.engine.start(folder || files[0].file.name.replace(/\.pdf$/i, '') + (files.length > 1 ? ` + ${files.length - 1} more` : ''), files, this.stampType());
+    this.stampType.set('auto');
+  }
+
+  private beginRun(name: string) {
+    this.ask.set(null);
+    this.batchName.set(name);
+    this.closePreview();
+    this.statusFilter.set('');
+    this.tab.set('batch');
+  }
+
+  /** Resume: at once when this tab still holds the files, else after the person has chosen them again (browsers do not
+   *  let a page reopen a folder by itself once the tab was closed). */
+  protected resume(batch: Summary) {
+    if (this.progress().running) return this.engine.notice.set('Another batch is being read. Resume this one when it has finished.');
+    if (this.engine.summary()?.id === batch.id && this.engine.canResumeHere()) this.resumeWith(batch);
+    else this.ask.set({ kind: 'pick', batch });
+  }
+
+  protected resumeWith(batch: Summary, files?: InputFile[]) {
+    this.beginRun(batch.folder ? batch.name : 'stamps');
+    void this.engine.resume(batch.id, files?.filter((i) => !isClutter(i.path)));
+  }
+
+  protected onPickAgain(input: HTMLInputElement) {
+    const a = this.ask(), files = input.files?.length ? fromInput(input.files) : [];
+    input.value = '';
+    if (a && files.length) this.resumeWith(a.batch, files);
+  }
+
+  // --- Storage full: nothing goes on until the history is saved and cleared, or turned off ---
+  protected async saveHistory() { await saveHistoryCsv(this.history); this.historySaved.set(true); }
+  protected async clearHistory() {
+    const keep = this.engine.summary()?.id;
+    await this.history.remove(this.history.batches().filter((b) => b.id !== keep && !this.history.running().has(b.id)).map((b) => b.id));
+    this.stillFull.set(!(await this.history.spaceMade()));
+    if (!this.stillFull()) { this.historySaved.set(false); await this.engine.saveNow(); }
+  }
+  protected historyOff() { this.history.turn(false); this.historySaved.set(false); this.stillFull.set(false); }
 
   protected async export(kind: 'csv' | 'zip') {
     this.exportOpen.set(false);
@@ -194,8 +258,6 @@ export class App {
     try { this.vendorList.set({ name: file.name, text: await fileText(file) }); this.vendorError.set(''); }
     catch (e) { this.vendorList.set(null); this.vendorError.set((e as Error).message); }
   }
-
-  protected discardUnfinished() { this.engine.forgetUnfinished(); this.unfinished.set(null); }
 
   protected editNumber({ id, number }: NumberEdit) { this.engine.edit(id, (r) => editNumber(r, number)); }
 

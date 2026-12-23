@@ -1,12 +1,43 @@
 import { NumberType, Source } from '../readers/match';
+import type { Cause } from './errors';
 
 export type Status = 'Renamed' | 'Duplicate' | 'Check' | 'No stamp found' | 'Error';
+
+/** What the person says the batch holds. It only changes which reading step goes first: every step still follows. */
+export type StampType = 'auto' | 'telangana';
+
+/** Why a page has no stamp number: what to work on is the reason that happens most, not the latest odd file. */
+export const WHY = {
+  unreadable: 'No code could be read (blurred, or only a printed number)',
+  'no-number': 'A code was read, but holds no stamp number we know',
+  link: 'The QR holds only a web link, no number',
+  portal: 'The government portal could not be read',
+  sticker: 'Only a DOQFY sticker could be read',
+  'no-code': 'No code found on the page',
+};
+export type Why = keyof typeof WHY;
+/** The pages still without a number, counted by reason, the commonest first. */
+export function whyCounts(rows: StampRow[]): { label: string; count: number }[] {
+  const n = new Map<Why, number>();
+  for (const r of rows) if (r.status === 'No stamp found' && r.why) n.set(r.why, (n.get(r.why) ?? 0) + 1);
+  return [...n].sort((a, z) => z[1] - a[1]).map(([why, count]) => ({ label: WHY[why], count }));
+}
 
 export interface StampRow {
   id: number; file: string; path: string; page: number; pages: number;
   number: string; numberType: NumberType | ''; system: string; state: string; readFrom: Source | 'Edited' | '';
   status: Status; note: string; newName: string; fields: Record<string, string>;
+  /** Why it could not be read (or read in full), so failures are counted by reason and only the right ones are resumed. */
+  cause?: Cause;
+  /** For a page with no number: see WHY. */
+  why?: Why;
+  /** "Already in BFL-PB, 22 Dec": the same number on another scan in this laptop's history. A warning; it blocks nothing. */
+  seen?: string;
 }
+
+/** What the count cards, the status list and Export filter by: a status, or "Seen before", which can go with any status. */
+export const SEEN = 'Seen before';
+export const hasStatus = (r: StampRow, s: string): boolean => !s || (s === SEEN ? !!r.seen : r.status === s);
 
 const stem = (file: string) => file.replace(/\.pdf$/i, '');
 

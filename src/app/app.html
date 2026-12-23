@@ -17,11 +17,25 @@
       <span class="privacy"><i class="bx bx-lock-alt"></i> Processed in your browser, nothing is uploaded</span>
     </div>
 
+    <div class="subtabs mt-3" role="tablist">
+      <button role="tab" [class.on]="tab() === 'batch'" [attr.aria-selected]="tab() === 'batch'" (click)="tab.set('batch')"><i class="bx bx-file"></i> Current batch
+        @if (progress().running && tab() === 'history') { <span class="live">{{ percent() }}%</span> }</button>
+      <button role="tab" [class.on]="tab() === 'history'" [attr.aria-selected]="tab() === 'history'" (click)="closePreview(); tab.set('history')"><i class="bx bx-history"></i> History
+        @if (history.batches().length) { <span class="count">{{ history.batches().length }}</span> }</button>
+    </div>
+
+    @if (engine.notice()) {
+      <div class="notice small mt-3"><i class="bx bx-info-circle"></i> <span class="flex-grow-1">{{ engine.notice() }}</span>
+        <button (click)="engine.notice.set('')" aria-label="Close"><i class="bx bx-x"></i></button></div>
+    }
+
+    @if (tab() === 'batch') {
     @if (unfinished(); as u) {
       <div class="resume mt-3 small d-flex align-items-center justify-content-between gap-2 flex-wrap">
-        <span><i class="bx bx-history"></i> An unfinished batch was found: <strong>{{ u.pages }} pages</strong> read on {{ u.at | date: 'd MMM, h:mm a' }}.
-          Choose the same folder again to carry on; pages already read are not read again.</span>
-        <button class="btn btn-sm btn-outline-primary py-0" (click)="discardUnfinished()">Discard</button>
+        <span><i class="bx bx-history"></i> <strong>{{ u.name }}</strong>, read on {{ u.at | date: 'd MMM, h:mm a' }}, is not finished:
+          {{ u.pages }} pages read{{ u.filesLeft ? ', ' + u.filesLeft + ' of ' + u.files + ' files left' : '' }}{{ u.retry ? ', ' + u.retry + ' failed' : '' }}.</span>
+        <span class="d-flex gap-2"><button class="btn btn-sm btn-primary" (click)="resume(u)"><i class="bx bx-play"></i> Resume</button>
+          <button class="btn btn-sm btn-outline-primary" (click)="offerClosed.set(true)" title="It stays in History">Not now</button></span>
       </div>
     }
 
@@ -33,6 +47,10 @@
         <button class="link" (click)="dropOpen.set(true)" title="Change memory use">{{ memStops[memAt()].label }} ({{ memStops[memAt()].tag }})</button>
         <span class="text-muted small ms-1 d-none d-md-inline">· drop files here to start a new batch</span>
         <span class="ms-auto d-flex gap-2">
+          <select class="form-select form-select-sm w-auto" aria-label="Stamp type" [disabled]="progress().running" (change)="stampType.set($any($event.target).value)">
+          <option value="auto" [selected]="stampType() === 'auto'">Stamp type: Auto</option>
+          <option value="telangana" [selected]="stampType() === 'telangana'">Stamp type: Telangana e-franking</option>
+        </select>
           <button class="btn btn-sm btn-outline-primary" (click)="files.click()"><i class="bx bx-file"></i> New files</button>
           <button class="btn btn-sm btn-outline-primary" (click)="folder.click()"><i class="bx bx-folder-open"></i> New folder</button>
         </span>
@@ -43,6 +61,12 @@
       <i class="bx bx-cloud-upload"></i>
       <div class="fw-medium">Drop a folder or PDFs here</div>
       <div class="small text-muted mb-2">Any number of files and pages, sub-folders included</div>
+      <div class="d-flex justify-content-center mb-2">
+        <select class="form-select form-select-sm w-auto" aria-label="Stamp type" [disabled]="progress().running" (change)="stampType.set($any($event.target).value)">
+          <option value="auto" [selected]="stampType() === 'auto'">Stamp type: Auto</option>
+          <option value="telangana" [selected]="stampType() === 'telangana'">Stamp type: Telangana e-franking</option>
+        </select>
+      </div>
       <div class="d-flex gap-2 justify-content-center">
         <button class="btn btn-primary" (click)="folder.click()" [disabled]="progress().running"><i class="bx bx-folder-open"></i> Choose folder</button>
         <button class="btn btn-outline-primary" (click)="files.click()" [disabled]="progress().running"><i class="bx bx-file"></i> Choose files</button>
@@ -93,9 +117,20 @@
         {{ progress().cancelled ? 'Cancelled after' : 'Finished:' }} {{ progress().done }} of {{ progress().pages }} pages read in <strong>{{ totalTime() }}</strong>
       </div>
     }
+    }
   </section>
 
-  @if (rows().length) {
+  @if (tab() === 'history') { <app-history-view (resume)="resume($event)" /> }
+
+  @if (rows().length && tab() === 'batch') {
+    @if (engine.summary(); as b) {
+      @if (!progress().running && (b.errors || b.filesLeft)) { <app-error-panel class="d-block mb-3" [batch]="b" [rows]="rows()" (resume)="resume(b)" /> }
+    }
+    @if (!progress().running && whys().length) {
+      <div class="whys mb-2 small"><span class="text-muted">Why no number was found:</span>
+        @for (w of whys(); track w.label) { <span><b>{{ w.count }}</b> {{ w.label }}</span> }
+      </div>
+    }
     <section class="tiles mb-3">
       @for (t of tiles(); track t.label) {
         <button type="button" class="tile card-doqfy" [class.zero]="!t.value" [class.active]="!!t.status && statusFilter() === t.status" [attr.data-tone]="t.tone"
@@ -131,6 +166,7 @@
               @if (filterLabel()) { <div class="small text-muted px-2 pt-1 pb-2">Only the {{ shownRows().length }} {{ filterLabel() }} pages</div> }
               <button (click)="export('csv')"><i class="bx bx-file"></i> CSV <small>stamp list</small></button>
               <button (click)="export('zip')"><i class="bx bx-archive"></i> ZIP <small>CSV + renamed PDFs</small></button>
+              @if (notInZip()) { <div class="small text-muted px-2 pb-1">{{ notInZip() }} PDFs are not open in this tab, so the ZIP will not have them. Resume with the whole folder to include them.</div> }
             </div>
           }
         </div>
@@ -199,4 +235,40 @@
     }
     <div class="p-3 overflow-auto flex-grow-1" (wheel)="onWheel($event)"><canvas #previewCanvas [style.width.%]="zoom() * 100"></canvas></div>
   </aside>
+}
+
+<input #againFolder type="file" webkitdirectory multiple hidden (change)="onPickAgain(againFolder)" />
+<input #againFiles type="file" accept="application/pdf,.pdf" multiple hidden (change)="onPickAgain(againFiles)" />
+
+@if (history.full()) {
+  <div class="veil"><div class="card-doqfy ask" role="alertdialog" aria-labelledby="full-title">
+    <i class="bx bx-hdd big"></i>
+    <h2 id="full-title" class="h6 fw-semibold">History storage is full</h2>
+    <p class="small text-muted">{{ progress().running ? 'Reading is paused. No page has been lost.' : 'New batches cannot start yet.' }} Save the history to your computer and clear it, or go on without history.</p>
+    @if (stillFull()) { <p class="small notice">There is still not enough space. Free some disk space on this computer, or turn History off.</p> }
+    <div class="d-grid gap-2">
+      <button class="btn" [class.btn-primary]="!historySaved()" [class.btn-outline-primary]="historySaved()" (click)="saveHistory()"><i class="bx bx-download"></i> 1. Save the history as CSV</button>
+      <button class="btn btn-primary" [disabled]="!historySaved()" (click)="clearHistory()" [title]="historySaved() ? '' : 'Save the CSV first'"><i class="bx bx-trash"></i> 2. Clear old batches and go on</button>
+      <button class="btn btn-outline-primary" (click)="historyOff()">Turn History off and go on</button>
+    </div>
+  </div></div>
+} @else if (ask(); as a) {
+  <div class="veil" (click)="ask.set(null)"><div class="card-doqfy ask" role="dialog" aria-labelledby="ask-title" (click)="$event.stopPropagation()">
+    <i class="bx big" [class.bx-folder-open]="a.kind === 'pick'" [class.bx-history]="a.kind === 'again'"></i>
+    @if (a.kind === 'pick') {
+      <h2 id="ask-title" class="h6 fw-semibold">Choose the {{ a.batch.name }} {{ a.batch.folder ? 'folder' : 'files' }} again</h2>
+      <p class="small text-muted">The browser cannot reopen {{ a.batch.folder ? 'a folder' : 'files' }} by itself. The {{ a.batch.pages }} pages in the list stay; only failed and unread pages are read.</p>
+      <div class="d-flex gap-2 justify-content-center">
+        <button class="btn btn-primary" (click)="a.batch.folder ? againFolder.click() : againFiles.click()"><i class="bx bx-folder-open"></i> Choose {{ a.batch.folder ? 'folder' : 'files' }}</button>
+        <button class="btn btn-outline-primary" (click)="ask.set(null)">Cancel</button>
+      </div>
+    } @else {
+      <h2 id="ask-title" class="h6 fw-semibold">{{ a.batch.name }} was not finished last time</h2>
+      <p class="small text-muted">{{ a.batch.pages }} pages were read on {{ a.batch.at | date: 'd MMM, h:mm a' }}. Carry on from there, or read everything again as a new batch?</p>
+      <div class="d-flex gap-2 justify-content-center">
+        <button class="btn btn-primary" (click)="resumeWith(a.batch, a.files)"><i class="bx bx-play"></i> Carry on</button>
+        <button class="btn btn-outline-primary" (click)="read(a.files)">Read everything again</button>
+      </div>
+    }
+  </div></div>
 }

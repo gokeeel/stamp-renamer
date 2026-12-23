@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, input, model, output, signal } from '@angular/core';
-import { StampRow } from '../engine/batch';
+import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, model, output, signal } from '@angular/core';
+import { hasStatus, SEEN, StampRow } from '../engine/batch';
 import { rowWindow } from './row-window';
 
 export interface NumberEdit { id: number; number: string }
@@ -19,7 +19,7 @@ const FOLD_MS = 350;
       <select class="form-select" (change)="from.set(sel($event))" aria-label="Filter by source">
         <option value="">Read from: any</option>@for (s of sources(); track s) { <option [value]="s">{{ s }}</option> }</select>
       <div class="search"><i class="bx bx-search"></i>
-        <input class="form-control" placeholder="Search number or file" (input)="q.set(sel($event))" aria-label="Search" /></div>
+        <input class="form-control" placeholder="Search number or file" [value]="q()" (input)="q.set(sel($event))" aria-label="Search" /></div>
       <span class="ms-auto small text-muted align-self-center">{{ shown().length }} of {{ rows().length }} rows</span>
     </div>
     <div class="wrap" (scroll)="win.onScroll($event)">
@@ -29,7 +29,7 @@ const FOLD_MS = 350;
         <tbody>
           @for (r of win.rows(); track r.id) {
             <tr [class.row-leave]="leaving() === r.id">
-              <td class="text-muted"><div class="c">{{ r.id }}</div></td>
+              <td class="text-muted"><div class="c">{{ place().get(r.id) }}</div></td>
               <td class="mono" [class.edited]="r.readFrom === 'Edited'"><div class="c">
                 @if (editing() === r.id) {
                   <input #box class="form-control form-control-sm mono" [value]="r.number" (keydown.enter)="save(r, box.value)"
@@ -42,13 +42,14 @@ const FOLD_MS = 350;
               <td><div class="c">{{ r.page || '' }}@if (r.pages > 1) {<span class="text-muted">/{{ r.pages }}</span>}</div></td>
               <td><div class="c">{{ r.readFrom }}</div></td>
               <td><div class="c"><span class="badge-status badge-{{ r.status.replaceAll(' ', '-') }}" [title]="r.note">{{ r.status }}</span>
-                @if (r.note) { <div class="note">{{ r.note }}</div> }</div></td>
+                @if (r.note) { <div class="note">{{ r.note }}</div> }
+                @if (r.seen) { <div class="note seen"><i class="bx bx-history"></i> {{ r.seen }}</div> }</div></td>
               <td class="file mono" [title]="r.newName"><div class="c">{{ r.newName }}</div></td>
-              <td class="actions"><div class="c">
+              <td class="actions"><div class="c">@if (!viewOnly()) {
                 @if (r.page) { <button class="act" (click)="open.emit(r)" title="Preview" [attr.aria-label]="'Preview page ' + r.page"><i class="bx bx-show"></i></button> }
                 @if (r.status !== 'Error' || r.page) { <button class="act" (click)="startEdit(r)" title="Edit number" aria-label="Edit number"><i class="bx bx-edit-alt"></i></button> }
                 <button class="act del" (click)="remove(r)" title="Remove from list" aria-label="Remove row"><i class="bx bx-trash"></i></button>
-              </div></td>
+              }</div></td>
             </tr>
           }
         </tbody>
@@ -65,6 +66,7 @@ const FOLD_MS = 350;
     .file { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .nowrap { white-space: nowrap; }
     .note { font-size: .68rem; color: var(--text-soft); max-width: 220px; }
+    .note.seen { color: var(--status-progress-color); font-weight: 500; }
     .actions { white-space: nowrap; }
     .act { border: 0; background: none; color: var(--theme-color); font-size: 1.15rem; padding: 0 .15rem; }
     .act.del { color: var(--status-rejected-color); }
@@ -82,22 +84,28 @@ const FOLD_MS = 350;
 })
 export class StampTable {
   readonly rows = input.required<StampRow[]>();
+  /** A past batch: nothing to preview, edit or remove. */
+  readonly viewOnly = input(false);
+  /** What the search box starts with (a page found through the history search). */
+  readonly find = input('');
   readonly open = output<StampRow>();
   readonly edited = output<NumberEdit>();
   readonly removed = output<number>();
   /** Row id whose number is being edited; 0 = none. */
+  /** 1, 2, 3 … down the whole batch, so a row keeps its number under a filter. Row ids are internal (file and page in one). */
+  protected readonly place = computed(() => new Map(this.rows().map((r, i) => [r.id, i + 1])));
   protected readonly editing = signal(0);
-  protected readonly statuses = ['Renamed', 'Duplicate', 'Check', 'No stamp found', 'Error'];
+  protected readonly statuses = ['Renamed', 'Duplicate', 'Check', 'No stamp found', 'Error', SEEN];
   protected readonly state = signal('');
   /** Shared with the page, so clicking a count card filters the table (and the dropdown follows). */
   readonly status = model('');
   protected readonly from = signal('');
-  protected readonly q = signal('');
+  protected readonly q = linkedSignal(() => this.find());
   protected readonly states = computed(() => [...new Set(this.rows().map((r) => r.state).filter(Boolean))].sort());
   protected readonly sources = computed(() => [...new Set(this.rows().map((r) => r.readFrom).filter(Boolean))].sort());
   protected readonly shown = computed(() => {
     const q = this.q().trim().toLowerCase();
-    return this.rows().filter((r) => (!this.state() || r.state === this.state()) && (!this.status() || r.status === this.status())
+    return this.rows().filter((r) => (!this.state() || r.state === this.state()) && hasStatus(r, this.status())
       && (!this.from() || r.readFrom === this.from()) && (!q || r.number.toLowerCase().includes(q) || r.path.toLowerCase().includes(q)));
   });
   protected readonly win = rowWindow(this.shown, () => [this.state(), this.status(), this.from(), this.q()].join('\n'));

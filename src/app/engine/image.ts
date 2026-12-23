@@ -30,7 +30,7 @@ export function otsuThreshold(g: Uint8ClampedArray): number {
  *  'area' = the QR's own area cut out, enlarged 2-3x and read with several black/white methods. */
 /** Format name the 'area' pass gives a QR it located but could not read. */
 export const UNREAD_QR = 'Unread QR';
-export type Cleanup = 'none' | 'up2' | 'ink' | 'look' | 'area';
+export type Cleanup = 'none' | 'up2' | 'ink' | 'look' | 'area' | 'decode';
 
 /** A grey image as RGBA ImageData; with a threshold, pure black/white. */
 export function rgba(g: Uint8ClampedArray, width: number, height: number, threshold = -1): ImageData {

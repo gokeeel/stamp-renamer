@@ -1,6 +1,8 @@
 /// <reference lib="webworker" />
 // Decodes barcodes off the main thread so the page stays responsive. Same engine as the Python version (zxing-cpp).
 import { drawSquares, straighten } from './qr-grid';
+import { readDense } from './qr-decode';
+import { unwrapShcil } from '../readers/shcil-envelope';
 import { blur3, cornerSquares, darkestChannel, otsuThreshold, qrAreas, qrCorners, rgba, toGrey, upscale, UNREAD_QR, type Area, type Cleanup } from './image';
 import { prepareZXingModule, readBarcodes, type ReaderOptions } from 'zxing-wasm/reader';
 
@@ -8,8 +10,9 @@ prepareZXingModule({
   overrides: { locateFile: (path, prefix) => (path.endsWith('.wasm') ? `/zxing/${path}` : prefix + path) },
 });
 
-/** hints: QR areas that worked on earlier pages of the batch, as fractions of the image (for 'area' only). */
-export interface DecodeRequest { id: number; image: ImageData; cleanup: Cleanup; hints?: Area[] }
+/** hints: QR areas that worked on earlier pages of the batch, as fractions of the image ('area' and 'decode').
+ *  payloads: SHCIL QR texts read on earlier pages of the batch ('decode' only). */
+export interface DecodeRequest { id: number; image: ImageData; cleanup: Cleanup; hints?: Area[]; payloads?: string[] }
 /** area: where a QR was read by the 'area' pass, as fractions of the image (so later pages can look there). */
 export interface DecodeReply { id: number; codes: { text: string; format: string; area?: Area }[]; error?: string }
 
@@ -110,10 +113,37 @@ async function area(image: ImageData, hints: Area[] = []): Promise<Code[]> {
   return found.length ? [...out, { text: '', format: UNREAD_QR }] : out;
 }
 
-async function decode({ image, cleanup, hints }: DecodeRequest): Promise<Code[]> {
+const DENSE_MS = 10_000;
+/** The last step for a page nothing else read: our own decoder (qr-decode.ts) on the QR cut out of the scan. */
+async function dense(image: ImageData, hints: Area[] = [], payloads: string[] = []): Promise<Code[]> {
+  const { width: w, height: h } = image, g = toGrey(image), until = performance.now() + DENSE_MS;
+  const seen = await readBarcodes(image, { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 4, returnErrors: true });
+  const zxing = seen.filter((c) => !/doqfy/i.test(c.text)).map(({ position: p }): Area => {
+    const xs = [p.topLeft.x, p.topRight.x, p.bottomLeft.x, p.bottomRight.x], ys = [p.topLeft.y, p.topRight.y, p.bottomLeft.y, p.bottomRight.y];
+    const pad = 0.15 * (Math.max(...xs) - Math.min(...xs));
+    return { x0: Math.round(Math.min(...xs) - pad), y0: Math.round(Math.min(...ys) - pad), x1: Math.round(Math.max(...xs) + pad), y1: Math.round(Math.max(...ys) + pad) };
+  });
+  const learned = hints.map((a): Area => { const mx = 0.15 * (a.x1 - a.x0), my = 0.15 * (a.y1 - a.y0);
+    return { x0: Math.round((a.x0 - mx) * w), y0: Math.round((a.y0 - my) * h), x1: Math.round((a.x1 + mx) * w), y1: Math.round((a.y1 + my) * h) }; });
+  const boxes = [...zxing, ...learned, ...qrAreas(g, w, h)]
+    .map((b) => ({ x0: Math.max(0, b.x0), y0: Math.max(0, b.y0), x1: Math.min(w, b.x1), y1: Math.min(h, b.y1) }))
+    .filter((b) => b.x1 - b.x0 >= 80 && b.y1 - b.y0 >= 80)
+    .filter((b, i, all) => !all.slice(0, i).some((a) => Math.abs(a.x0 - b.x0) + Math.abs(a.y0 - b.y0) + Math.abs(a.x1 - b.x1) < 24))
+    .slice(0, 3);
+  const cuts = boxes.map(({ x0, y0, x1, y1 }) => {
+    const cw = x1 - x0, ch = y1 - y0, crop = new Uint8ClampedArray(cw * ch);
+    for (let y = 0; y < ch; y++) crop.set(g.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * cw);
+    return { g: crop, w: cw, h: ch };
+  });
+  const text = await readDense(cuts, payloads, (t) => unwrapShcil(t).then(() => true, () => false), until);
+  return text === undefined ? [] : [{ text, format: 'QRCode' }];
+}
+
+async function decode({ image, cleanup, hints, payloads }: DecodeRequest): Promise<Code[]> {
   const { width: w, height: h } = image;
   if (cleanup === 'none') return read(image);
   if (cleanup === 'area') return area(image, hints);
+  if (cleanup === 'decode') return dense(image, hints, payloads);
   if (cleanup === 'look') {
     // Is anything code-like on the page? zxing's located-but-unreadable codes, or a QR's three matching corner squares;
     // both on the grey page and on its darkest colour channel (pink e-franking imprints fade in grey). One entry per sign.
