@@ -1,5 +1,5 @@
 import { whyCounts, WHY } from './batch';
-import { Batch, filesLeft, planResume, savedLanes, saveLanes, signatureOf, summarise } from './resume';
+import { Batch, filesLeft, planResume, savedLanes, saveLanes, signatureOf, summarise, timeTaken } from './resume';
 import { StampRow } from './batch';
 import { canResume, causeOf, errorGroups, ReaderStopped } from './errors';
 import { seenBefore } from './history.service';
@@ -25,6 +25,14 @@ describe('filesLeft', () => {
     const b = batch([row(100001, 'F/a.pdf', 1, 2)], { removed: [{ id: 100002, pages: 2 }, { id: 200001, pages: 1 }, { id: 300000, pages: 0 }] });
     expect(filesLeft(b).size).toBe(0);
   });
+});
+
+describe('time taken', () => {
+  it('is on the History line, and reads as minutes and seconds', () => {
+    expect(timeTaken(summarise(batch([], { took: 474_400 })).took)).toBe('7 min 54 s');
+    expect([0, 35_400, 59_600, 3_599_000, 3_900_000].map(timeTaken)).toEqual(['0 s', '35 s', '1 min 0 s', '59 min 59 s', '1 h 5 min']);
+  });
+  it('is unknown for a batch first read before time was kept', () => expect(timeTaken(summarise(batch([])).took)).toBe('—'));
 });
 
 describe('planResume (read only what failed or was never read)', () => {

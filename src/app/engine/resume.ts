@@ -8,6 +8,7 @@ export interface BatchFile { path: string; size: number }
 /** One batch as kept in History: the file list and the rows read, never the PDFs. */
 export interface Batch {
   id: string; name: string; /** Absent in batches saved before there was a choice. */ type?: StampType; /** Started. */ at: number; updatedAt: number;
+  /** Time spent reading (ms), every resume included. Absent in batches first read before it was kept. */ took?: number;
   /** Same folder with the same files = same signature. */ signature: string; runAgain: boolean;
   /** In reading order. A row's id is (place in this list + 1) x 100,000 + its page, so ids survive a resume. */
   files: BatchFile[];
@@ -16,7 +17,7 @@ export interface Batch {
 }
 /** The light line shown in the History list. */
 export interface Summary {
-  id: string; name: string; type?: StampType; at: number; updatedAt: number; signature: string; runAgain: boolean;
+  id: string; name: string; type?: StampType; at: number; updatedAt: number; took?: number; signature: string; runAgain: boolean;
   files: number; filesLeft: number; pages: number; renamed: number; errors: number; retry: number;
   /** Chosen as a folder (else as single files), so Resume opens the right chooser. */ folder: boolean;
 }
@@ -34,7 +35,7 @@ export function filesLeft(b: Pick<Batch, 'files' | 'rows' | 'removed'>): Set<str
 
 export function summarise(b: Batch): Summary {
   return {
-    id: b.id, name: b.name, type: b.type, at: b.at, updatedAt: b.updatedAt, signature: b.signature, runAgain: b.runAgain,
+    id: b.id, name: b.name, type: b.type, at: b.at, updatedAt: b.updatedAt, took: b.took, signature: b.signature, runAgain: b.runAgain,
     files: b.files.length, filesLeft: filesLeft(b).size, folder: b.files.some((f) => f.path.includes('/')),
     pages: b.rows.filter((r) => r.page).length, renamed: b.rows.filter((r) => r.status === 'Renamed').length,
     errors: b.rows.filter(failed).length, retry: b.rows.filter(canResume).length,
@@ -43,6 +44,13 @@ export function summarise(b: Batch): Summary {
 
 export const unfinished = (s: Summary): boolean => s.filesLeft > 0 || s.retry > 0;
 export const stateOf = (s: Summary): 'Incomplete' | 'Has errors' | 'Complete' => (s.filesLeft ? 'Incomplete' : s.errors ? 'Has errors' : 'Complete');
+
+/** 474000 ms: "7 min 54 s". */
+export function timeTaken(ms?: number): string {
+  if (ms === undefined) return '—';
+  const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`;
+}
 
 /** A short fingerprint of the file list (cyrb53): tells a folder run twice from another folder with the same name. */
 export function signatureOf(files: BatchFile[]): string {

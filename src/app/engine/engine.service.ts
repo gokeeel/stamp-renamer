@@ -96,7 +96,7 @@ export class EngineService {
   /** Reads a new batch from the start. */
   async start(name: string, inputs: InputFile[], type: StampType = 'auto'): Promise<void> {
     const files = inputs.map(({ path, file }) => ({ path, size: file.size })), signature = signatureOf(files), at = Date.now();
-    const batch: Batch = { id: crypto.randomUUID(), name, type, at, updatedAt: at, signature, files, removed: [], rows: [],
+    const batch: Batch = { id: crypto.randomUUID(), name, type, at, updatedAt: at, took: 0, signature, files, removed: [], rows: [],
       runAgain: this.history.batches().some((b) => b.signature === signature) };
     await this.run(batch, new Map(inputs.map((i) => [i.path, i.file])));
   }
@@ -131,7 +131,8 @@ export class EngineService {
     const idle = this.progress();
     this.notice.set('');
     this.cancelled = false;
-    this.progress.set({ running: true, file: 'Getting the reader ready…', fileNo: 0, files: batch.files.length, done: 0, pages: 0, startedAt: Date.now(), finishedAt: 0, cancelled: false });
+    // A resumed batch counts on from the time it had, on screen and in History.
+    this.progress.set({ running: true, file: 'Getting the reader ready…', fileNo: 0, files: batch.files.length, done: 0, pages: 0, startedAt: Date.now() - (batch.took ?? 0), finishedAt: 0, cancelled: false });
     const readers = new BarcodeReaders();
     let lanes: Decode[];
     try {
@@ -171,10 +172,17 @@ export class EngineService {
       else await read();
     } finally {
       readers.close(); // reviewing needs none of their memory
-      this.progress.update((s) => (began ? { ...s, running: false, finishedAt: Date.now(), cancelled: this.cancelled } : { ...idle, running: false }));
+      const now = Date.now();
+      if (began) this.keepTime(now);
+      this.progress.update((s) => (began ? { ...s, running: false, finishedAt: now, cancelled: this.cancelled } : { ...idle, running: false }));
       await this.saveNow();
       void this.history.refresh();
     }
+  }
+
+  /** The time taken so far, kept with the batch. Stays unknown for a batch first read before it was kept. */
+  private keepTime(now = Date.now()): void {
+    this.batch.update((b) => (b?.took === undefined ? b : { ...b, took: now - this.progress().startedAt }));
   }
 
   private saveSoon(): void {
@@ -283,6 +291,7 @@ export class EngineService {
   private add(seq: number, r: Partial<StampRow> & Pick<StampRow, 'file' | 'path' | 'page' | 'pages' | 'status'>): void {
     const row: StampRow = { number: '', numberType: '', system: '', state: '', readFrom: '', note: '', newName: '', fields: {}, ...r, id: seq };
     this.rows.update((rows) => finalise([...rows, this.withSeen(row)].sort((a, b) => a.id - b.id)));
+    this.keepTime();
     this.saveSoon();
   }
 }

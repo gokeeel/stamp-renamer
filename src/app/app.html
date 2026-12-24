@@ -244,12 +244,12 @@
   <div class="veil"><div class="card-doqfy ask" role="alertdialog" aria-labelledby="full-title">
     <i class="bx bx-hdd big"></i>
     <h2 id="full-title" class="h6 fw-semibold">History storage is full</h2>
-    <p class="small text-muted">{{ progress().running ? 'Reading is paused. No page has been lost.' : 'New batches cannot start yet.' }} Save the history to your computer and clear it, or go on without history.</p>
-    @if (stillFull()) { <p class="small notice">There is still not enough space. Free some disk space on this computer, or turn History off.</p> }
+    <p class="small text-muted">{{ progress().running ? 'Reading is paused. No page has been lost.' : 'New batches cannot start yet.' }} Save the history to your computer, then clear it to go on.</p>
+    @if (stillFull()) { <p class="small notice">There is still not enough space. Free some disk space on this computer and press 2 again, or go on without keeping this batch in History.</p> }
     <div class="d-grid gap-2">
       <button class="btn" [class.btn-primary]="!historySaved()" [class.btn-outline-primary]="historySaved()" (click)="saveHistory()"><i class="bx bx-download"></i> 1. Save the history as CSV</button>
       <button class="btn btn-primary" [disabled]="!historySaved()" (click)="clearHistory()" [title]="historySaved() ? '' : 'Save the CSV first'"><i class="bx bx-trash"></i> 2. Clear old batches and go on</button>
-      <button class="btn btn-outline-primary" (click)="historyOff()">Turn History off and go on</button>
+      @if (stillFull()) { <button class="btn btn-outline-primary" (click)="goOnUnsaved()">Go on without keeping this batch</button> }
     </div>
   </div></div>
 } @else if (ask(); as a) {

@@ -173,14 +173,17 @@ Every page goes through the same three steps:
   batch carries on. The browser reads a copy of each file, so the "file in use" error from the `.exe`
   can't happen here.
 - **Memory:** 2 pages are read at once (1 on PCs Chrome reports under 4 GB) and released after reading.
-  The ZIP is built only when the user clicks Export.
+  The ZIP is built only when the user clicks Export; it points to the
+  PDFs on disk instead of copying them, and never waits on a timer (slowed to one a second behind another tab). Pages cut out
+  of longer PDFs wait in the site's private files on disk, as browsers refuse more than about 500 MB of them in memory and the
+  download then fails; they are removed half an hour later, or at the next visit after that.
 - **Leaving the page** while processing runs triggers a "Leave site?" warning. If the tab still closes or
   crashes, the batch is in History (saved every 2 s) and can be resumed.
 - **History:** every batch (numbers, party names and other fields; never the PDFs) is kept in this browser's
-  IndexedDB for 14 days, on this computer only, unless History is turned off. Past batches are view only. A number
+  IndexedDB for 14 days, on this computer only, with the time it took (every resume included). Past batches are view only. A number
   already in another batch is marked "Already in …" (a warning; the page is still renamed), except when it is the
   same folder read again (same folder, file name, size and page). If storage is full, reading pauses until the history
-  is saved as CSV and cleared, or turned off.
+  is saved as CSV and cleared; if the disk itself is full, that one batch can go on without being kept.
 - **Stamp type** (Auto, or Telangana e-franking; back to Auto for each new batch, kept for its resume): Telangana only
   moves the darkest-colour step to right after the QR area. Every other step still follows, so a wrong choice costs time, not stamps.
 - **Last step, the app's own QR decoder** (`qr-decode.ts`): for a dense SHCIL QR (version 19 or 20) that nothing else

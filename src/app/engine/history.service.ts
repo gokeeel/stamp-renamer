@@ -5,7 +5,6 @@ import { Batch, Summary, summarise } from './resume';
 export const KEEP_DAYS = 14;
 /** Below this much free browser storage a batch may not fit, so the person is asked before, not after, it is lost. */
 const LOW_SPACE = 20 * 1024 * 1024;
-const SWITCH = 'stamp-renamer.history';
 
 export interface Hit { batch: Summary; row: StampRow }
 export interface PastScan { name: string; at: number; path: string; size: number; page: number }
@@ -17,12 +16,11 @@ export const lockName = (id: string) => `stamp-batch-${id}`;
 /** Past batches, kept in this browser on this computer for KEEP_DAYS days: the lists only, never the PDFs, and never uploaded. */
 @Injectable({ providedIn: 'root' })
 export class HistoryService {
-  readonly on = signal(localStorage.getItem(SWITCH) !== 'off');
   /** Newest first. */
   readonly batches = signal<Summary[]>([]);
   /** Batches being read right now, in this tab or another. */
   readonly running = signal<Set<string>>(new Set());
-  /** Storage is full: reading waits until space is made or History is turned off. */
+  /** Storage is full: reading waits until space is made, or the person lets this batch go unsaved. */
   readonly full = signal(false);
   /** History cannot be used at all here (a private window, or blocked): said once, reading goes on. */
   readonly problem = signal('');
@@ -79,15 +77,9 @@ export class HistoryService {
     this.problem.set(`History can't be used in this window, so batches are not being saved (${(e as Error)?.message ?? e}).`);
   }
 
-  turn(on: boolean): void {
-    localStorage.setItem(SWITCH, on ? 'on' : 'off');
-    this.on.set(on);
-    if (!on) this.release();
-  }
-
   /** Saves a batch as it stands. False: not saved. Never throws, so a storage problem cannot stop a page from being read. */
   async save(batch: Batch): Promise<boolean> {
-    if (!this.on() || this.deleted.has(batch.id)) return false;
+    if (this.deleted.has(batch.id)) return false;
     const line = summarise(batch);
     try { await this.write((s, b) => { s.put(line); b.put(batch); }); }
     catch (e) { if (isFull(e)) this.full.set(true); else this.fault(e); return false; }
@@ -99,7 +91,6 @@ export class HistoryService {
   /** Called when a batch starts or resumes: it may be saved again even if its earlier entry was deleted. */
   async begin(id: string): Promise<void> {
     this.deleted.delete(id);
-    if (!this.on()) return;
     void navigator.storage?.persist?.().catch(() => false); // asks the browser not to clear it when the disk runs low; it may refuse
     if (await this.low()) this.full.set(true);
   }
@@ -109,7 +100,7 @@ export class HistoryService {
     return !!e?.quota && e.quota - (e.usage ?? 0) < LOW_SPACE;
   }
 
-  /** Resolves at once, or, while storage is full, when the person has made space or turned History off. */
+  /** Resolves at once, or, while storage is full, when the person has decided. */
   room(): Promise<void> { return this.full() ? new Promise((ok) => this.waiting.push(ok)) : Promise.resolve(); }
   private release(): void { this.full.set(false); this.waiting.splice(0).forEach((ok) => ok()); }
 
@@ -119,6 +110,9 @@ export class HistoryService {
     this.release();
     return true;
   }
+
+  /** Clearing did not help, because the disk itself is full: this one batch is read and exported, but not kept. */
+  async goOnUnsaved(id: string): Promise<void> { await this.remove([id]); this.release(); }
 
   async get(id: string): Promise<Batch | undefined> {
     return wait<Batch | undefined>((await this.open()).transaction('batches').objectStore('batches').get(id));
@@ -138,7 +132,6 @@ export class HistoryService {
   /** Every stamp number read before, with the scan it was on. */
   async pastNumbers(exceptId: string): Promise<Map<string, PastScan[]>> {
     const out = new Map<string, PastScan[]>();
-    if (!this.on()) return out;
     try {
       await this.refresh();
       await this.each((b) => {

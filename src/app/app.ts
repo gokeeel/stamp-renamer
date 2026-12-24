@@ -12,6 +12,7 @@ import { Odometer } from './ui/odometer';
 import { Theme, wipeTo } from './ui/theme';
 import { SheetView } from './ui/sheet-view';
 import { toCsv } from './export/csv';
+import { removeOld } from './export/page-store';
 import { fileText, vendorCheck } from './engine/vendor';
 
 @Component({
@@ -100,7 +101,7 @@ export class App {
       { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn', status: 'Check' },
       { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn', status: 'No stamp found' },
       { label: 'Errors', value: n('Error'), icon: 'bx-x-circle', tone: 'bad', status: 'Error' },
-      ...(this.history.on() ? [{ label: SEEN, value: n(SEEN), icon: 'bx-history', tone: 'warn', status: SEEN }] : []),
+      { label: SEEN, value: n(SEEN), icon: 'bx-history', tone: 'warn', status: SEEN },
     ];
   });
   protected readonly elapsed = computed(() => {
@@ -116,7 +117,10 @@ export class App {
     return p.files && p.pages ? Math.round((p.done / p.pages) * (p.fileNo / p.files) * 100) : 0; // share of pages found so far x share of files opened
   });
 
-  constructor() { setInterval(() => this.progress().running && this.now.set(Date.now()), 1000); }
+  constructor() {
+    setInterval(() => this.progress().running && this.now.set(Date.now()), 1000);
+    void removeOld(); // what an export on an earlier visit left behind
+  }
 
   @HostListener('window:beforeunload', ['$event'])
   /** Refresh or close while results are on screen: the browser asks first (results live only in this tab). */
@@ -195,27 +199,40 @@ export class App {
     if (a && files.length) this.resumeWith(a.batch, files);
   }
 
-  // --- Storage full: nothing goes on until the history is saved and cleared, or turned off ---
+  // --- Storage full: nothing goes on until the history is saved and cleared ---
   protected async saveHistory() { await saveHistoryCsv(this.history); this.historySaved.set(true); }
   protected async clearHistory() {
     const keep = this.engine.summary()?.id;
     await this.history.remove(this.history.batches().filter((b) => b.id !== keep && !this.history.running().has(b.id)).map((b) => b.id));
-    this.stillFull.set(!(await this.history.spaceMade()));
-    if (!this.stillFull()) { this.historySaved.set(false); await this.engine.saveNow(); }
+    let room = await this.history.spaceMade();
+    if (room) { await this.engine.saveNow(); room = !this.history.full(); } // a browser may promise space that a full disk does not have
+    this.stillFull.set(!room);
+    if (room) this.historySaved.set(false);
   }
-  protected historyOff() { this.history.turn(false); this.historySaved.set(false); this.stillFull.set(false); }
+  protected async goOnUnsaved() {
+    const id = this.engine.summary()?.id;
+    if (id) await this.history.goOnUnsaved(id);
+    this.historySaved.set(false); this.stillFull.set(false);
+  }
 
   protected async export(kind: 'csv' | 'zip') {
     this.exportOpen.set(false);
     this.exporting.set(kind.toUpperCase());
+    if (this.engine.notice().includes(' was not made. ')) this.engine.notice.set(''); // the message of an earlier try
     // e.g. "Scans 12 Dec - stamp list - 2026-12-20", or "… - duplicate only - …" when a card filter is on
     const rows = this.shownRows(), only = this.statusFilter() ? ` - ${this.statusFilter().toLowerCase()} only` : '';
     const name = `${this.batchName()} - stamp list${only} - ${new Date().toISOString().slice(0, 10)}`;
     try {
       if (kind === 'csv') download(new Blob([toCsv(rows)], { type: 'text/csv' }), `${name}.csv`);
-      if (kind === 'zip') download(await (await import('./export/zip')).toZip(rows, this.engine.files), `${name}.zip`);
+      if (kind === 'zip') {
+        const { toZip } = await import('./export/zip');
+        download(await toZip(rows, this.engine.files, (n, all) => this.exporting.set(`ZIP ${Math.floor((n / all) * 100)}%`)), `${name}.zip`);
+      }
+    } catch (e) {
+      this.engine.notice.set(`The ${kind.toUpperCase()} was not made. ${(e as Error)?.message ?? e}`);
     } finally {
       this.exporting.set('');
+      void removeOld(); // comes back for this ZIP's pages once it has been saved
     }
   }
 

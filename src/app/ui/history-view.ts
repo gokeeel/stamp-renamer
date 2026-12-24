@@ -2,7 +2,7 @@ import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, output, signal } from '@angular/core';
 import { EngineService } from '../engine/engine.service';
 import { Hit, HistoryService, KEEP_DAYS } from '../engine/history.service';
-import { Batch, stateOf, Summary, unfinished } from '../engine/resume';
+import { Batch, stateOf, Summary, timeTaken, unfinished } from '../engine/resume';
 import { StampRow } from '../engine/batch';
 import { toCsv } from '../export/csv';
 import { download } from '../files';
@@ -22,7 +22,7 @@ import { StampTable } from './stamp-table';
         <div class="d-flex align-items-center gap-2 flex-wrap mb-3">
           <button class="btn btn-outline-primary" (click)="opened.set(null)"><i class="bx bx-arrow-back"></i> Back</button>
           <div class="me-auto"><h2 class="h6 fw-semibold mb-0">{{ o.line.name }}</h2>
-            <div class="small text-muted">{{ o.line.at | date: 'd MMM y, h:mm a' }} · {{ o.line.pages }} pages · {{ o.line.renamed }} renamed · view only</div></div>
+            <div class="small text-muted">{{ o.line.at | date: 'd MMM y, h:mm a' }} · {{ o.line.pages }} pages · {{ o.line.renamed }} renamed · {{ o.line.took === undefined ? '' : timeTaken(o.line.took) + ' · ' }}view only</div></div>
           <button class="btn btn-primary" (click)="csv(o.line)"><i class="bx bx-download"></i> CSV</button>
         </div>
         @if ((o.line.errors || o.line.filesLeft) && !isRunning(o.line)) {
@@ -44,9 +44,6 @@ import { StampTable } from './stamp-table';
           <div class="search"><i class="bx bx-search"></i>
             <input #q class="form-control" placeholder="Search stamp number, party or file" [value]="query()" (input)="search(q.value)" aria-label="Search all past batches" /></div>
           <button class="btn btn-outline-primary" (click)="saveAll()" [disabled]="!history.batches().length || busy()"><i class="bx bx-download"></i> {{ busy() ? 'Preparing…' : 'All as CSV' }}</button>
-          <button class="btn btn-outline-danger" (click)="clearAll()" [disabled]="!history.batches().length">Clear all</button>
-          <label class="switch small" title="When off, new batches are not saved">
-            <input type="checkbox" role="switch" [checked]="history.on()" (change)="toggle($event)" /><span class="knob"></span> History {{ history.on() ? 'on' : 'off' }}</label>
         </div>
 
         @if (query().trim().length >= 3) {
@@ -63,10 +60,10 @@ import { StampTable } from './stamp-table';
           }
         } @else if (history.batches().length) {
           <div class="wrap"><table class="table table-hover align-middle mb-0">
-            <thead><tr><th>Folder</th><th>Date</th><th>Pages</th><th>Renamed</th><th>Errors</th><th>Files left</th><th>Status</th><th class="text-end">Action</th></tr></thead>
+            <thead><tr><th>Folder</th><th>Date</th><th>Pages</th><th>Time taken</th><th>Renamed</th><th>Errors</th><th>Files left</th><th>Status</th><th class="text-end">Action</th></tr></thead>
             <tbody>@for (b of history.batches(); track b.id) {
               <tr><td class="fw-medium">{{ b.name }} @if (b.type === 'telangana') { <span class="again">Telangana</span> } @if (b.runAgain) { <span class="again">Run again</span> }</td>
-                <td class="nowrap">{{ b.at | date: 'd MMM, h:mm a' }}</td><td>{{ b.pages.toLocaleString('en-IN') }}</td><td>{{ b.renamed.toLocaleString('en-IN') }}</td>
+                <td class="nowrap">{{ b.at | date: 'd MMM, h:mm a' }}</td><td>{{ b.pages.toLocaleString('en-IN') }}</td><td class="nowrap">{{ timeTaken(b.took) }}</td><td>{{ b.renamed.toLocaleString('en-IN') }}</td>
                 <td [class.bad]="b.errors">{{ b.errors }}</td><td [class.bad]="b.filesLeft">{{ b.filesLeft ? b.filesLeft + ' of ' + b.files : 0 }}</td>
                 <td>@if (isRunning(b)) { <span class="badge-status badge-No-stamp-found">Reading now</span> }
                   @else { <span class="badge-status" [class]="tone(b)">{{ state(b) }}</span> }</td>
@@ -78,8 +75,8 @@ import { StampTable } from './stamp-table';
                 </td></tr>
             }</tbody></table></div>
         } @else {
-          <div class="empty"><i class="bx bx-history"></i><div class="fw-medium">{{ history.on() ? 'Your batches will be listed here' : 'History is off' }}</div>
-            <div class="small text-muted">{{ history.on() ? 'Read a folder and it is saved by itself.' : 'Turn it on to save the batches you read from now on.' }}</div></div>
+          <div class="empty"><i class="bx bx-history"></i><div class="fw-medium">Your batches will be listed here</div>
+            <div class="small text-muted">Read a folder and it is saved by itself.</div></div>
         }
       </section>
     }`,
@@ -97,12 +94,7 @@ import { StampTable } from './stamp-table';
     .bad { color: var(--status-rejected-color); font-weight: 600; }
     .again { font-size: .68rem; font-weight: 500; padding: .1rem .45rem; border-radius: 1rem; background: var(--theme-color-faint-30); color: var(--theme-color); }
     .act { border: 0; background: none; color: var(--status-rejected-color); font-size: 1.15rem; vertical-align: middle; }
-    .empty { text-align: center; padding: 2.5rem 1rem; i { font-size: 2.4rem; color: var(--theme-color); } }
-    .switch { display: inline-flex; align-items: center; gap: .45rem; cursor: pointer; white-space: nowrap;
-      input { position: absolute; opacity: 0; } .knob { width: 34px; height: 20px; border-radius: 20px; background: var(--status-muted-color); position: relative; transition: background .2s; }
-      .knob::after { content: ''; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .2s; }
-      input:checked + .knob { background: var(--theme-color); } input:checked + .knob::after { left: 17px; }
-      input:focus-visible + .knob { outline: 3px solid var(--theme-color-faint-50); } }`,
+    .empty { text-align: center; padding: 2.5rem 1rem; i { font-size: 2.4rem; color: var(--theme-color); } }`,
 })
 export class HistoryView {
   protected readonly history = inject(HistoryService);
@@ -132,6 +124,7 @@ export class HistoryView {
   /** Being read here (known at once) or in another tab (known from the last refresh). */
   protected isRunning = (b: Summary) => (this.engine.progress().running && this.engine.summary()?.id === b.id) || (this.engine.summary()?.id !== b.id && this.history.running().has(b.id));
   protected canCarryOn = unfinished;
+  protected timeTaken = timeTaken;
   protected state = stateOf;
   protected tone = (b: Summary) => ({ Incomplete: 'badge-Check', 'Has errors': 'badge-Error', Complete: 'badge-Renamed' })[stateOf(b)];
   protected party = (r: StampRow) => r.fields['first_party'] ?? r.fields['First Party Name'] ?? '';
@@ -165,16 +158,6 @@ export class HistoryView {
 
   protected remove(b: Summary): void {
     if (confirm(`Delete ${b.name} from the history? This cannot be undone. CSV files you saved are not affected.`)) void this.history.remove([b.id]);
-  }
-
-  protected clearAll(): void {
-    const ids = this.history.batches().filter((b) => !this.isRunning(b)).map((b) => b.id);
-    if (ids.length && confirm(`Delete all ${ids.length} batches from the history? This cannot be undone.`)) void this.history.remove(ids);
-  }
-
-  protected toggle(e: Event): void {
-    this.history.turn((e.target as HTMLInputElement).checked);
-    if (this.history.on()) void this.engine.saveNow(); // the batch on screen is saved from now on too
   }
 }
 
