@@ -62,7 +62,7 @@ import { StampTable } from './stamp-table';
           <div class="wrap"><table class="table table-hover align-middle mb-0">
             <thead><tr><th>Folder</th><th>Date</th><th>Pages</th><th>Time taken</th><th>Renamed</th><th>Errors</th><th>Files left</th><th>Status</th><th class="text-end">Action</th></tr></thead>
             <tbody>@for (b of history.batches(); track b.id) {
-              <tr><td class="fw-medium">{{ b.name }} @if (b.type === 'telangana') { <span class="again">Telangana</span> } @if (b.runAgain) { <span class="again">Run again</span> }</td>
+              <tr><td class="fw-medium">{{ b.name }} @if (b.type === 'telangana') { <span class="again">Telangana</span> } @if (b.type === 'traditional') { <span class="again">Traditional</span> } @if (b.runAgain) { <span class="again">Run again</span> }</td>
                 <td class="nowrap">{{ b.at | date: 'd MMM, h:mm a' }}</td><td>{{ b.pages.toLocaleString('en-IN') }}</td><td class="nowrap">{{ timeTaken(b.took) }}</td><td>{{ b.renamed.toLocaleString('en-IN') }}</td>
                 <td [class.bad]="b.errors">{{ b.errors }}</td><td [class.bad]="b.filesLeft">{{ b.filesLeft ? b.filesLeft + ' of ' + b.files : 0 }}</td>
                 <td>@if (isRunning(b)) { <span class="badge-status badge-No-stamp-found">Reading now</span> }

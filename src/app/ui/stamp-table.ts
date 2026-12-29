@@ -95,7 +95,7 @@ export class StampTable {
   /** 1, 2, 3 … down the whole batch, so a row keeps its number under a filter. Row ids are internal (file and page in one). */
   protected readonly place = computed(() => new Map(this.rows().map((r, i) => [r.id, i + 1])));
   protected readonly editing = signal(0);
-  protected readonly statuses = ['Renamed', 'Duplicate', 'Check', 'No stamp found', 'Error', SEEN];
+  protected readonly statuses = ['Renamed', 'Edited', 'Duplicate', 'Check', 'No stamp found', 'Error', SEEN];
   protected readonly state = signal('');
   /** Shared with the page, so clicking a count card filters the table (and the dropdown follows). */
   readonly status = model('');

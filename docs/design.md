@@ -26,7 +26,7 @@ stamp's number, the duplicates flagged, and a ZIP of the files renamed by number
 **Non-goals (this version)**
 - Any backend or storage. Supabase comes later, as its own design.
 - Missing-stamp detection: number sequences aren't reliable.
-- OCR, traditional stamp paper, signature verification.
+- General OCR, signature verification. (Traditional stamp paper: only its red printed serial number is read, always as Check.)
 - Renaming files on the PC. Browsers can't; the ZIP carries the renamed copies.
 
 **Anti-goals: the build fails if any of these happen, even if it "works"**
@@ -84,7 +84,8 @@ portal version/                      Angular 22, standalone components, signals
 **Libraries**
 - `pdfjs-dist`: reads the text layer and renders pages.
 - `zxing-wasm`: the browser build of zxing-cpp, the same engine as our Python version.
-- `pdf-lib`: splits multi-stamp PDFs into one PDF per stamp.
+- `pdf-lib`: splits multi-stamp PDFs into one PDF per stamp. A PDF locked against editing is split by pdf.js instead:
+  pdf-lib cannot read what is in it.
 - `exceljs`: reads a vendor list given as Excel.
 - `fflate`: builds the ZIP.
 - Unzipping the QR data uses the browser's built-in gzip support; no library needed.

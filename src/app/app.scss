@@ -13,7 +13,8 @@
   > i { font-size: 2.4rem; color: var(--theme-color); }
   &.over { border-color: var(--theme-color); background: var(--theme-color-faint-30); }
 }
-.progress { height: .5rem; background: var(--theme-color-faint-30); .progress-bar { background: var(--theme-color); transition: width .3s; } }
+.progress { height: .5rem; background: var(--theme-color-faint-30); .progress-bar { background: var(--theme-color); transition: width .3s; &.paused { background: var(--bs-warning, #ffc107); } } }
+.staged-bar { background: var(--theme-color-faint-10, #f8f4fc); border: 1px solid var(--theme-color-faint-30); border-radius: .5rem; padding: .5rem 1rem; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; }
 .tile {
   display: flex; justify-content: space-between; align-items: flex-start; padding: 1rem 1.1rem; background: var(--surface-2);

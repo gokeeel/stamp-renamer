@@ -1,6 +1,8 @@
 import { ParseSpeeds, PDFDocument } from 'pdf-lib';
 import { strToU8 } from 'fflate';
 import { StampRow } from '../engine/batch';
+import { openPdf } from '../engine/page-reader';
+import { loadPdfReader } from '../engine/pdf-reader';
 import { toCsv } from './csv';
 import { pageStore } from './page-store';
 import { crc32, StoredZip } from './stored-zip';
@@ -31,6 +33,34 @@ const LOT = 32e6;
 /** The only page of its file goes in as it is: no splitting, and the ZIP points to the file on disk. */
 const whole = (list: StampRow[]) => list.length === 1 && list[0].pages === 1;
 
+/** The wanted pages of a longer PDF, each as a PDF of its own. */
+async function* pagesOf(path: string, bytes: Uint8Array, wanted: number[]): AsyncGenerator<Uint8Array> {
+  const src = await PDFDocument.load(bytes, { ignoreEncryption: true, parseSpeed: ParseSpeeds.Fastest });
+  if (!src.isEncrypted) {
+    for (const n of wanted) {
+      const one = await PDFDocument.create();
+      const [p] = await one.copyPages(src, [n - 1]);
+      one.addPage(p);
+      yield one.save({ objectsPerTick: Infinity });
+    }
+    return;
+  }
+  // Locked against editing: it opens without a password, but pdf-lib cannot read what is in it. Its pages came out blank, or no
+  // ZIP was made at all. pdf.js can: it read the stamps from this very file. Each page it saves keeps the lock.
+  await loadPdfReader();
+  const task = openPdf(bytes);
+  try {
+    const pdf = await task.promise;
+    for (const n of wanted) {
+      const page = await pdf.extractPages([{ document: null, includePages: [n - 1] }]).catch(() => null);
+      if (!page) throw new Error(`Page ${n} of ${path} could not be saved as a PDF of its own.`);
+      yield page;
+    }
+  } finally {
+    void task.destroy();
+  }
+}
+
 /**
  * stamp-list.csv + renamed/<number>.pdf + check/<file>_p<N>.pdf, one PDF per stamp page. `done` hears how many stamps are in.
  * Nothing here may wait on a timer. pdf-lib pauses with them unless told not to (Fastest, Infinity), and with another tab in
@@ -59,24 +89,21 @@ export async function toZip(rows: StampRow[], files: Map<string, File>, done: (s
   const all = [...byFile.values()].reduce((n, list) => n + list.length, 0);
   const read = (path: string) => files.get(path)!.arrayBuffer().catch(() => { throw new Error(`${path} cannot be opened any more: it was moved, renamed or changed after it was read.`); });
   let count = 0;
+  const counted = () => { done(++count, all); return turn(); };
   // Reading ahead halves the time for thousands of small files. A PDF with more pages can be 100 MB: only when its turn comes.
   for await (const [[path, list], ahead] of fourAtOnce([...byFile], async ([path, list]) => (whole(list) ? read(path) : undefined))) {
     const bytes = new Uint8Array(ahead ?? await read(path));
-    const src = ahead ? undefined : await PDFDocument.load(bytes, { ignoreEncryption: true, parseSpeed: ParseSpeeds.Fastest });
-    for (const r of list) {
-      if (src) {
-        const one = await PDFDocument.create();
-        const [p] = await one.copyPages(src, [r.page - 1]);
-        one.addPage(p);
-        const made = await one.save({ objectsPerTick: Infinity });
-        cut.push({ name: r.newName, crc: crc32(made), bytes: made });
-        if ((size += made.length) > LOT) await putAway();
-      } else {
-        await putAway(); // the pages before it come first
-        add(r.newName, crc32(bytes), bytes.length, files.get(path)!);
-      }
-      done(++count, all);
-      await turn();
+    if (ahead) {
+      await putAway(); // the pages before it come first
+      add(list[0].newName, crc32(bytes), bytes.length, files.get(path)!);
+      await counted();
+      continue;
+    }
+    let i = 0;
+    for await (const page of pagesOf(path, bytes, list.map((r) => r.page))) {
+      cut.push({ name: list[i++].newName, crc: crc32(page), bytes: page });
+      if ((size += page.length) > LOT) await putAway();
+      await counted();
     }
   }
   await putAway();

@@ -6,12 +6,13 @@ import { Cause, causeOf, ReaderStopped } from './errors';
 import { HistoryService, lockName, PastScan, seenBefore } from './history.service';
 import { Decode, openPdf, pdfText, Portal, QrSpots, readPage, render } from './page-reader';
 import { loadPdfReader } from './pdf-reader';
+import { SerialReader } from './serial-reader';
 import { Batch, InputFile, planResume, savedLanes, saveLanes, signatureOf, SLOT, summarise } from './resume';
 import { hasExtension, viaExtension } from './egras-extension';
 
 export type { InputFile } from './resume';
 /** fileNo = files opened so far; done / pages = pages finished / pages found so far. */
-export interface Progress { running: boolean; file: string; fileNo: number; files: number; done: number; pages: number; startedAt: number; finishedAt: number; cancelled: boolean }
+export interface Progress { running: boolean; paused: boolean; file: string; fileNo: number; files: number; done: number; pages: number; startedAt: number; finishedAt: number; cancelled: boolean }
 
 /** One unit of work: a page to read, or a whole file that failed before its pages could be listed. */
 interface Job { seq: number; base: Pick<StampRow, 'file' | 'path' | 'page' | 'pages'>; pdf?: PDFDocumentProxy; release?: () => void; error?: string; cause?: Cause }
@@ -43,15 +44,18 @@ export class EngineService {
   /** Pages read at once; the person picks it under Memory use. Takes effect from the next run. */
   readonly lanes = signal(savedLanes(RAM_GB < 4 ? 1 : 2));
   setLanes(n: number): void { saveLanes(n); this.lanes.set(n); }
-  readonly progress = signal<Progress>({ running: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0, finishedAt: 0, cancelled: false });
+  readonly progress = signal<Progress>({ running: false, paused: false, file: '', fileNo: 0, files: 0, done: 0, pages: 0, startedAt: 0, finishedAt: 0, cancelled: false });
   private cancelled = false;
+  private pauseFlag = false;
+  private pauseResolve: (() => void) | undefined;
   private readonly history = inject(HistoryService);
   /** The batch on screen, without its rows (those are `rows`). */
   private readonly batch = signal<Omit<Batch, 'rows'> | null>(null);
   private readonly whole = computed<Batch | null>(() => { const b = this.batch(); return b && { ...b, rows: this.rows() }; });
   /** The batch on screen as a History line: files left, failures, what Resume would read. */
   readonly summary = computed(() => { const b = this.whole(); return b && summarise(b); });
-  /** Something the person should know about the last start or resume (it did not start, files were missing…). */
+  /** OCR retry progress: 'idle' | 'loading' | '3 of 12 done' | 'done' */
+  readonly ocrRetryStatus = signal('');
   readonly notice = signal('');
   /** Stamp numbers in past batches, read once when a run starts. */
   private past = new Map<string, PastScan[]>();
@@ -74,6 +78,55 @@ export class EngineService {
 
   /** Where QR codes sat on this run's pages so far, shared by every lane. */
   private spots = new QrSpots();
+  /** Reads printed serial numbers (traditional paper) on this run's pages. */
+  private serial = new SerialReader();
+
+  /** Retry a "No stamp found" page using Tesseract OCR on the rendered image (skips QR decoding entirely).
+   *  Reads black printed text — the certificate number printed below the QR on most scanned stamps. */
+  async retryOcr(id: number): Promise<void> {
+    const row = this.rows().find((r) => r.id === id);
+    if (!row || row.status !== 'No stamp found' || !row.page) return;
+    const file = this.files.get(row.path);
+    if (!file) return this.notice.set('The file is no longer open in this tab. Resume with the folder to retry.');
+    try {
+      await loadPdfReader();
+      const task = openPdf(new Uint8Array(await file.arrayBuffer()));
+      const pdf = await task.promise;
+      const page = await pdf.getPage(row.page);
+      const image = await render(page, 300);
+      page.cleanup();
+      await task.destroy();
+      const { number, issuedDate } = await this.serial.readCertNumber(image);
+      if (number) {
+        this.edit(id, (r) => ({ ...r, number, status: 'Check', readFrom: 'OCR retry',
+          note: 'Read by OCR from printed text; compare with the stamp',
+          fields: { ...r.fields, ...(issuedDate ? { issued: issuedDate } : {}) } }));
+      } else {
+        this.edit(id, (r) => ({ ...r, note: 'OCR retry: no number found in the printed text' }));
+      }
+    } catch (e) {
+      this.notice.set(`OCR retry failed: ${(e as Error)?.message ?? e}`);
+    }
+  }
+
+  /** Retry ALL "No stamp found" pages at once, with live progress shown in the UI. */
+  async retryAllOcr(): Promise<void> {
+    const ids = this.rows().filter((r) => r.status === 'No stamp found' && r.page).map((r) => r.id);
+    if (!ids.length) return;
+    this.ocrRetryStatus.set('Loading OCR engine…');
+    let done = 0;
+    const total = ids.length;
+    for (const id of ids) {
+      const row = this.rows().find((r) => r.id === id);
+      if (!row) continue;
+      this.ocrRetryStatus.set(`OCR: reading page ${row.page} of ${row.file} (${done + 1} of ${total})…`);
+      await this.retryOcr(id);
+      done++;
+    }
+    const found = done - this.rows().filter((r) => r.status === 'No stamp found' && r.note?.includes('OCR retry: no number')).length;
+    this.ocrRetryStatus.set(`OCR done — ${found} of ${total} pages got a number`);
+    setTimeout(() => this.ocrRetryStatus.set(''), 5000);
+  }
 
   /** Drop a row (a page) from the results and every export, then re-run the batch rules: its duplicate twin is freed. */
   remove(id: number): void {
@@ -131,9 +184,11 @@ export class EngineService {
     const idle = this.progress();
     this.notice.set('');
     this.cancelled = false;
-    // A resumed batch counts on from the time it had, on screen and in History.
-    this.progress.set({ running: true, file: 'Getting the reader ready…', fileNo: 0, files: batch.files.length, done: 0, pages: 0, startedAt: Date.now() - (batch.took ?? 0), finishedAt: 0, cancelled: false });
+    this.progress.set({ running: true, paused: false, file: 'Getting the reader ready…', fileNo: 0, files: batch.files.length, done: 0, pages: 0, startedAt: Date.now() - (batch.took ?? 0), finishedAt: 0, cancelled: false });
     const readers = new BarcodeReaders();
+    this.serial = new SerialReader();
+    this.pauseFlag = false;
+    this.pauseResolve = undefined;
     let lanes: Decode[];
     try {
       // Everything reading needs is in memory before the first page, so an internet cut later cannot stop the batch.
@@ -172,9 +227,10 @@ export class EngineService {
       else await read();
     } finally {
       readers.close(); // reviewing needs none of their memory
+      this.serial.close();
       const now = Date.now();
       if (began) this.keepTime(now);
-      this.progress.update((s) => (began ? { ...s, running: false, finishedAt: now, cancelled: this.cancelled } : { ...idle, running: false }));
+      this.progress.update((s) => (began ? { ...s, running: false, paused: false, finishedAt: now, cancelled: this.cancelled } : { ...idle, running: false, paused: false }));
       await this.saveNow();
       void this.history.refresh();
     }
@@ -196,7 +252,29 @@ export class EngineService {
   }
 
   /** Stop after the pages being read right now; rows already read stay. */
-  cancel(): void { this.cancelled = true; }
+  cancel(): void { this.cancelled = true; this.pauseFlag = false; this._pausedAt = undefined; this.pauseResolve?.(); }
+
+  /** Pause after the current in-flight pages finish; call resumeProcessing() to continue. */
+  pause(): void {
+    if (!this.progress().running || this.pauseFlag) return;
+    this.pauseFlag = true;
+    this._pausedAt = Date.now();
+    this.progress.update((s) => ({ ...s, paused: true }));
+  }
+  private _pausedAt: number | undefined;
+
+  /** Resume after a pause. */
+  resumeProcessing(): void {
+    if (!this.pauseFlag) return;
+    this.pauseFlag = false;
+    // Shift startedAt forward by however long we were paused, so elapsed/totalTime only count active time.
+    const pausedFor = Date.now() - (this._pausedAt ?? Date.now());
+    this.progress.update((s) => ({ ...s, paused: false, startedAt: s.startedAt + pausedFor }));
+    this._pausedAt = undefined;
+    const resolve = this.pauseResolve;
+    this.pauseResolve = undefined;
+    resolve?.();
+  }
 
   /** Pages in file order. A PDF stays open until its last page is read, then it is freed. */
   private async *jobs(batch: Batch): AsyncGenerator<Job> {
@@ -241,6 +319,15 @@ export class EngineService {
         }
         if (done.has(seq + p)) continue; // read before, or removed by a person
         yield { seq: seq + p, base: { ...base, page: p, pages: n }, pdf, release };
+        // Check cancel AFTER the yield resumes (lane finished that page and asked for the next):
+        // this stops handing out more pages immediately instead of waiting for the next file boundary.
+        if (this.cancelled) {
+          for (let q = p + 1; q <= n; q++) if (!done.has(seq + q)) left--;
+          if (!left) void task!.destroy();
+          return;
+        }
+        // Pause: wait here until resume() is called.
+        if (this.pauseFlag) await new Promise<void>((resolve) => { this.pauseResolve = resolve; });
       }
     }
   }
@@ -270,7 +357,7 @@ export class EngineService {
     let limit = STUCK_MS;
     const portal: Portal = (link) => { limit = Infinity; return this.portal(link); };
     try {
-      return await inTime(readPage(page, decode, portal, (t) => STEP_LOG?.push({ path: base.path, page: base.page, ...t }), this.spots, this.batch()?.type), () => limit);
+      return await inTime(readPage(page, decode, portal, (t) => STEP_LOG?.push({ path: base.path, page: base.page, ...t }), this.spots, this.batch()?.type, this.serial.read), () => limit);
     } finally { page.cleanup(); }
   }
 

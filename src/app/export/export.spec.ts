@@ -1,3 +1,5 @@
+import 'pdfjs-dist/legacy/build/pdf.worker.min.mjs'; // the PDF reader's worker, run in the test itself (legacy: Node lacks Math.sumPrecise)
+import { getDocument } from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
 import { unzipSync, strFromU8 } from 'fflate';
 import { toCsv } from './csv';
@@ -103,6 +105,47 @@ describe('toZip', () => {
     port1.close();
     expect(said).toEqual(rows.map((_, i) => `${i + 1} of 12`));
     expect(seen.size).toBe(12);
+  });
+});
+
+describe('toZip with a PDF locked against editing (it opens without a password)', () => {
+  /** Two pages that say "Stamp 1" and "Stamp 2". Made by hand, as pdf-lib cannot lock a PDF: once in the older form, and once
+   *  packed (small objects compressed together), as Acrobat and most newer tools save them. */
+  const LOCKED = [
+    ['RC4', 'JVBERi0xLjcKJeLjz9MKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFsgMyAwIFIgNCAwIFIgXSAvQ291bnQgMiAvTWVkaWFCb3ggWyAwIDAgMjAwIDEwMCBdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YgNyAwIFIgPj4gPj4gPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvQ29udGVudHMgNiAwIFIgPj4KZW5kb2JqCjUgMCBvYmoKPDwgIC9MZW5ndGggMzMgPj4Kc3RyZWFtCsgdk2PLdj4xt+7Q6ioVlpSAGxdcH+5C4XT1hzEIc4Lp9AplbmRzdHJlYW0KZW5kb2JqCjYgMCBvYmoKPDwgIC9MZW5ndGggMzMgPj4Kc3RyZWFtCsg0fQG4FkBnXYlWj5w1c5AxEfa3/+tw6/AAdLRs84Vs5QplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago4IDAgb2JqCjw8IC9GaWx0ZXIgL1N0YW5kYXJkIC9WIDEgL1IgMiAvTyA8YzkyNDIyNjg3ZmFjZWU2ODZlMzczZjEwYjVjN2QwNDczODA1MzE1MmY3ZTJlZTMwZTExYzY5ZWM0NDI1NzZhYj4gL1UgPGFhNjAzYjQxM2ZmZTNlYjdiMjAwOTViYzc5ZDcyZDhjMDkyZTY0NGEwNzU5ZGMxYzdkZTU2NDVjMDJiODNmMDM+IC9QIC0xMDg0ID4+CmVuZG9iagp4cmVmCjAgOQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTkzIDAwMDAwIG4gCjAwMDAwMDAyNTYgMDAwMDAgbiAKMDAwMDAwMDMxOSAwMDAwMCBuIAowMDAwMDAwNDAzIDAwMDAwIG4gCjAwMDAwMDA0ODcgMDAwMDAgbiAKMDAwMDAwMDU1NyAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDkgL1Jvb3QgMSAwIFIgL0VuY3J5cHQgOCAwIFIgL0lEIFs8NThlMzNlN2I4NjZiNTg4M2Y2ZWNhNDg1MDVjYjkxMGQ+IDw1OGUzM2U3Yjg2NmI1ODgzZjZlY2E0ODUwNWNiOTEwZD5dID4+CnN0YXJ0eHJlZgo3NTUKJSVFT0YK'],
+    ['AES-256, packed', 'JVBERi0xLjcKJeLjz9MKNSAwIG9iago8PCAgL0xlbmd0aCA2NCA+PgpzdHJlYW0KRsckrwKxucGxSCE/XPmnDEWtNhKd1tmqt2x7VwG0zN/61Vy8aHXFpKnlH+iqfKzmXY/bIB4xvxL0YvB8KduaZAplbmRzdHJlYW0KZW5kb2JqCjYgMCBvYmoKPDwgIC9MZW5ndGggNjQgPj4Kc3RyZWFtCjTzGiaZo549ZZBCUPxJZC+R576thDoSABDvaMiPxA67DWO1jnNjD7IyQG7Bl97TXbvMJtGn0dH30p7NYmggM/wKZW5kc3RyZWFtCmVuZG9iago4IDAgb2JqCjw8IC9UeXBlIC9PYmpTdG0gL04gNSAvRmlyc3QgMjcgL0ZpbHRlciAvRmxhdGVEZWNvZGUgL0xlbmd0aCAyMDggPj4Kc3RyZWFtCuLK/xvQiJSl+ptvJuiWLHTSespwybYFfFKf9SOWfVDkmT9xDjmuIZYip8jg+i3PiKydyqiQroS8zKIB/ceWo/I/Vvd9/eXOpWcnZHcuDMcCrY1aD3RY04b6l+2/AYS+hWw8wRIdij4wDGuMvJ/N15TUeNvqyglsZIfZhFhsMTV7h8oOwXRR7FGDgrGdIeJS0rbbrAC0rev1zWkhbhe7YZFQi5LZYSYPJlrUUegf0c46BOnECes2ytYQnP939CR+TBKwiAq3wQLnUtxUfrQb300KZW5kc3RyZWFtCmVuZG9iago5IDAgb2JqCjw8IC9GaWx0ZXIgL1N0YW5kYXJkIC9WIDUgL1IgNiAvTGVuZ3RoIDI1NiAvQ0YgPDwgL1N0ZENGIDw8IC9DRk0gL0FFU1YzIC9BdXRoRXZlbnQgL0RvY09wZW4gL0xlbmd0aCAzMiA+PiA+PiAvU3RtRiAvU3RkQ0YgL1N0ckYgL1N0ZENGIC9VIDxmN2QxNmRmZGY1OWRjNWJjNGFiMzJjN2I1Nzg1NjZiZTE0OWJmZGI1NDJhZjc4YzdjZWNhMDAyODIzYTlmNmNlOWZiNTAyOWJkYjI3MDcwYWUzYzBiZWZlNGEwZjg1NDg+IC9VRSA8ZDRiOGU0ZGI5ZGIzODRlZWNjMWEwNjEzYTY1YTE1YWU2MDU0ODVjNjcyYjc2YTJiNzZiYjY5OGY0MmZkZmY3Mj4gL08gPGIzYzAwNjExOTk4MTYxNWI3MzJiODdhNjBkZTdiYjA5MDhiOTc5YWE4M2I2YWRjNmU1YWE2NDk4MzFmMzg1ZmNhN2QyODI5MDJkNDJhN2ZmZTAzNThmMTZmOGI5ZDZiMD4gL09FIDw2NjliZjE0YmQ0ZWMwNDczOWE4Yjk2YTc0Y2NkOGFmMmRiMWZlMWZjOGY0NWI1NzU1ZDBjOGI2Zjg1OTM0MjIwPiAvUGVybXMgPGFiYjZjZDE4MDIxNjZhNTlkYzE1OWQ3ZWI4NjY0MWJiPiAvUCAtMTA4NCA+PgplbmRvYmoKMTAgMCBvYmoKPDwgL1R5cGUgL1hSZWYgL1NpemUgMTEgL1cgWzEgNCAyXSAvRmlsdGVyIC9GbGF0ZURlY29kZSAvUm9vdCAxIDAgUiAvRW5jcnlwdCA5IDAgUiAvSUQgWzw3Mzc2MDM5YTI5YTA3NGEyNDE0Yzc2NDVhY2RjMDI4MD4gPDczNzYwMzlhMjlhMDc0YTI0MTRjNzY0NWFjZGMwMjgwPl0gL0xlbmd0aCA0OSA+PgpzdHJlYW0KeJxjYAADJgYGBg4YxQihmCAUMyMDAwM/AwOIaoIpYQHxvoIFmbTAFEsAAwMAMPUCSAplbmRzdHJlYW0KZW5kb2JqCnN0YXJ0eHJlZgoxMTA0CiUlRU9GCg=='],
+  ];
+  const real = { fetch: globalThis.fetch, url: URL.createObjectURL };
+  beforeEach(() => { // there is no site here to load the reader from: the worker imported above is used
+    globalThis.fetch = async () => new Response(new Uint8Array(1));
+    URL.createObjectURL = () => 'blob:reader';
+  });
+  afterEach(() => { globalThis.fetch = real.fetch; URL.createObjectURL = real.url; });
+
+  const file = (base64: string) => new File([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], 'x.pdf');
+  /** What is written on the only page of a PDF. */
+  const words = async (pdf: Uint8Array) => {
+    const task = getDocument({ data: pdf.slice() }), doc = await task.promise;
+    expect(doc.numPages).toBe(1);
+    const { items } = await (await doc.getPage(1)).getTextContent();
+    await task.destroy();
+    return items.map((i) => ('str' in i ? i.str : '')).join('');
+  };
+  it.each(LOCKED)('each page still shows what is on it: %s', async (_, base64) => {
+    const rows = [1, 2].map((page) => row({ page, newName: `renamed/${page}.pdf` }));
+    const zip = unzipSync(new Uint8Array(await (await toZip(rows, new Map([['x.pdf', file(base64)]]))).arrayBuffer()));
+    expect([await words(zip['renamed/1.pdf']), await words(zip['renamed/2.pdf'])]).toEqual(['Stamp 1', 'Stamp 2']);
+  });
+  it('names the page and its file when it cannot be saved', async () => {
+    const locked = file(LOCKED[0][1]), task = getDocument({ data: await locked.arrayBuffer() });
+    const reader = Object.getPrototypeOf(await task.promise), saves = reader.extractPages;
+    reader.extractPages = async () => { throw new Error('Math.sumPrecise is not a function'); }; // what an older browser says
+    try {
+      await expect(toZip([row({ page: 2, pages: 2, newName: 'renamed/2.pdf' })], new Map([['x.pdf', locked]]))).rejects.toThrow('Page 2 of x.pdf could not be saved as a PDF of its own.');
+    } finally {
+      reader.extractPages = saves;
+      await task.destroy();
+    }
   });
 });
 

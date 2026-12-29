@@ -1,10 +1,12 @@
 import { NumberType, Source } from '../readers/match';
 import type { Cause } from './errors';
 
-export type Status = 'Renamed' | 'Duplicate' | 'Check' | 'No stamp found' | 'Error';
+export type ReadFromSource = Source | 'Edited' | 'OCR retry' | '';
+
+export type Status = 'Renamed' | 'Duplicate' | 'Check' | 'No stamp found' | 'Error' | 'Edited';
 
 /** What the person says the batch holds. It only changes which reading step goes first: every step still follows. */
-export type StampType = 'auto' | 'telangana';
+export type StampType = 'auto' | 'telangana' | 'traditional';
 
 /** Why a page has no stamp number: what to work on is the reason that happens most, not the latest odd file. */
 export const WHY = {
@@ -25,7 +27,7 @@ export function whyCounts(rows: StampRow[]): { label: string; count: number }[] 
 
 export interface StampRow {
   id: number; file: string; path: string; page: number; pages: number;
-  number: string; numberType: NumberType | ''; system: string; state: string; readFrom: Source | 'Edited' | '';
+  number: string; numberType: NumberType | ''; system: string; state: string; readFrom: ReadFromSource;
   status: Status; note: string; newName: string; fields: Record<string, string>;
   /** Why it could not be read (or read in full), so failures are counted by reason and only the right ones are resumed. */
   cause?: Cause;
@@ -47,11 +49,11 @@ export function finalise(rows: StampRow[]): StampRow[] {
   for (const r of rows) if (r.number) count.set(r.number, (count.get(r.number) ?? 0) + 1);
   return rows.map((r) => {
     const dup = !!r.number && count.get(r.number)! > 1;
-    const status: Status = dup ? 'Duplicate' : r.status === 'Duplicate' ? 'Renamed' : r.status;
+    const status: Status = dup ? 'Duplicate' : r.status === 'Duplicate' ? (r.readFrom === 'Edited' ? 'Edited' : 'Renamed') : r.status;
     const note = dup ? `Same number on ${count.get(r.number)} pages` : r.status === 'Duplicate' ? '' : r.note;
-    // Only a page that needs no more looking goes to renamed/: a doubtful number must never look final in the ZIP.
+    // Edited and Renamed both go to renamed/; Check and others go to check/.
     const newName = status === 'Error' ? ''
-      : status === 'Renamed' && r.number ? `renamed/${r.number}.pdf`
+      : (status === 'Renamed' || status === 'Edited') && r.number ? `renamed/${r.number}.pdf`
       : `check/${stem(r.file)}_p${r.page}.pdf`;
     return { ...r, status, note, newName };
   });
@@ -87,10 +89,10 @@ export const cleanNumber = (v: string) => {
 
 /** A person corrects a number in Sheet view. finalise() afterwards re-checks duplicates and names. */
 export function editNumber(r: StampRow, value: string): StampRow {
-  if (r.status === 'Error' && !r.page) return r; // the whole file would not open: no page to rename
+  if (r.status === 'Error' && !r.page) return r;
   const number = cleanNumber(value);
   const problem = number ? numberProblem(number, r) : null;
-  const status: Status = !number ? 'No stamp found' : problem ? 'Check' : 'Renamed';
+  const status: Status = !number ? 'No stamp found' : problem ? 'Check' : 'Edited';
   return { ...r, number, status, readFrom: 'Edited', note: ['Edited by hand', problem].filter(Boolean).join(': ') };
 }
 

@@ -4,6 +4,8 @@ import { findMatches, Gathered, Match, Source } from '../readers/match';
 import { unwrapShcil } from '../readers/shcil-envelope';
 import { StampRow, StampType, Why, WHY } from './batch';
 import { LoadedDecoders } from './pdf-reader';
+import { SERIAL_SYSTEM } from './serial';
+import type { ReadSerial } from './serial-reader';
 
 export type Decode = (image: ImageData, cleanup: Cleanup, hints?: Area[], payloads?: string[]) => Promise<{ text: string; format: string; area?: Area }[]>;
 
@@ -125,7 +127,7 @@ const EMPTY: PageResult = { number: '', numberType: '', system: '', state: '', r
 /** Which reading step found the page's number (empty: none did) and how long each step that ran took, in ms. */
 export interface PageTrace { readBy: string; steps: [step: string, ms: number][] }
 
-export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Portal, trace?: (t: PageTrace) => void, spots?: QrSpots, type: StampType = 'auto'): Promise<PageResult> {
+export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Portal, trace?: (t: PageTrace) => void, spots?: QrSpots, type: StampType = 'auto', readSerial?: ReadSerial): Promise<PageResult> {
   const ops = await page.getOperatorList({ intent: 'print' }); // same intent as render(): pdf.js parses the page once
   const { text, ocr } = await pageText(page, ops);
   const textMatches = text ? findMatches([{ text, from: ocr ? 'OCR text' : 'Text' }]) : [];
@@ -142,6 +144,23 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
   // for each). Each use gets a copy, as decode() hands its image over to the worker; the drawing is freed with the page.
   let drawn300: Promise<ImageData> | undefined;
   const at300 = async () => { const d = await (drawn300 ??= render(page, 300)); return new ImageData(new Uint8ClampedArray(d.data), d.width, d.height); };
+
+  const steps: [string, number][] = [];
+  // Traditional paper: only a printed number, no code. Always Check, as print has no error check of its own like a QR has.
+  let serialNote = '';
+  const printed = async (): Promise<PageResult | null> => {
+    if (!readSerial) return null;
+    const started = performance.now();
+    try {
+      const number = await readSerial(await at300());
+      return number ? { ...EMPTY, number, numberType: 'Serial No.', system: SERIAL_SYSTEM, readFrom: 'Printed number', status: 'Check', note: 'Read from the printed number; compare it with the paper' } : null;
+    } catch (e) { serialNote = `The printed-number reader failed: ${(e as Error)?.message ?? e}`; return null; }
+    finally { steps.push(['printed number', Math.round(performance.now() - started)]); }
+  };
+  if (type === 'traditional' && !textMatches.length) {
+    const serial = await printed();
+    if (serial) { trace?.({ readBy: 'printed number', steps }); return serial; }
+  }
 
   // Each pass rescued at least one real scan on the golden run. A scanned page starts with its QR area: read off the
   // scan's own pixels, a clean QR in one go and a dense 200-250 dpi one cut out and enlarged (~0.2-0.4 s), with no page
@@ -180,7 +199,6 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
   // goes right after the QR area (which stays first, so that a page with an unread QR is never named by its franking mark).
   if (type === 'telangana') passes.splice(scans.length ? 1 : 0, 0, ...passes.splice(passes.findIndex(([name]) => name === 'darkest colour'), 1));
   let codeMatches: Match[] = [], fallback: Match[] = [], links = false, portalNote = '', quick = false, unreadQr = false, anyCode = false, sticker = false;
-  const steps: [string, number][] = [];
   let readBy = '', cause: StampRow['cause'];
   for (const [name, pass] of passes) {
     const started = performance.now();
@@ -215,6 +233,11 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     }
   }
   if (!codeMatches.length) codeMatches = fallback;
+  // No code and no text: perhaps traditional paper. Not where a QR link or a portal is the known reason.
+  if (type !== 'traditional' && !codeMatches.length && !textMatches.length && !links && !cause) {
+    const serial = await printed();
+    if (serial) { trace?.({ readBy: 'printed number', steps }); return serial; }
+  }
   trace?.({ readBy: readBy || (quick ? 'quick check: no code' : ''), steps });
 
   if (codeMatches.length > 1) return { ...EMPTY, status: 'Check', note: `${codeMatches.length} stamp numbers on one page` };
@@ -237,7 +260,7 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
   // No "a QR is there but blurred" reason: seals and printing look like one to the detector (seen on Goa, Sikkim, West
   // Bengal paper), so it is only said that nothing was read.
   const why: Why = cause ? 'portal' : links ? 'link' : anyCode ? 'no-number' : sticker ? 'sticker' : quick ? 'no-code' : 'unreadable';
-  return { ...EMPTY, cause, why, note: portalNote || (links ? 'QR holds only a web link (e.g. MP SAMPADA); no number inside'
+  return { ...EMPTY, cause, why, note: portalNote || serialNote || (links ? 'QR holds only a web link (e.g. MP SAMPADA); no number inside'
     : why === 'no-code' ? 'No code on the page (quick check); slow steps skipped' : WHY[why]) };
 }
 

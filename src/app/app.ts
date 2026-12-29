@@ -87,6 +87,8 @@ export class App {
   protected readonly vendorError = signal('');
   protected readonly vendorDetails = signal(false);
   protected readonly vendor = computed(() => { const v = this.vendorList(); return v ? vendorCheck(v.text, this.rows().map((r) => r.number)) : null; });
+  /** Files picked but not yet started — shown with a Start button, so the person chooses when processing begins. */
+  protected readonly staged = signal<InputFile[]>([]);
   private readonly reviewBox = viewChild<ElementRef<HTMLInputElement>>('reviewBox');
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('previewCanvas');
   private readonly exportBox = viewChild<ElementRef<HTMLElement>>('exportBox');
@@ -97,6 +99,7 @@ export class App {
     return [
       { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file', tone: '', status: '' },
       { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle', tone: 'ok', status: 'Renamed' },
+      { label: 'Edited by hand', value: n('Edited'), icon: 'bx-edit', tone: 'ok', status: 'Edited' },
       { label: 'Duplicates', value: n('Duplicate'), icon: 'bx-copy', tone: 'warn', status: 'Duplicate' },
       { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn', status: 'Check' },
       { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn', status: 'No stamp found' },
@@ -118,8 +121,12 @@ export class App {
   });
 
   constructor() {
-    setInterval(() => this.progress().running && this.now.set(Date.now()), 1000);
-    void removeOld(); // what an export on an earlier visit left behind
+    setInterval(() => {
+      const p = this.progress();
+      if (p.running && !p.paused) this.now.set(Date.now());
+      else if (!p.running && this.cancelling()) this.cancelling.set(false);
+    }, 1000);
+    void removeOld();
   }
 
   @HostListener('window:beforeunload', ['$event'])
@@ -157,7 +164,16 @@ export class App {
     const files = inputs.filter((i) => !isClutter(i.path)).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
     if (!files.length || this.progress().running) return;
     if (ask && !confirm(`Read ${files.length} file${files.length > 1 ? 's' : ''} on this computer? Nothing is uploaded.`)) return;
-    // The same files, cut short earlier: carry on rather than read everything again, if the person wants.
+    // Stage the files; the Start button triggers actual processing.
+    this.staged.set(files);
+  }
+
+  /** Start processing the staged files. */
+  protected startStaged() {
+    const files = this.staged();
+    if (!files.length || this.progress().running) return;
+    this.staged.set([]);
+    // Check if there's an unfinished batch for these files.
     const signature = signatureOf(files.map(({ path, file }) => ({ path, size: file.size })));
     const half = this.history.batches().find((b) => b.signature === signature && unfinished(b));
     if (half) return this.ask.set({ kind: 'again', batch: half, files });
@@ -186,6 +202,19 @@ export class App {
     if (this.progress().running) return this.engine.notice.set('Another batch is being read. Resume this one when it has finished.');
     if (this.engine.summary()?.id === batch.id && this.engine.canResumeHere()) this.resumeWith(batch);
     else this.ask.set({ kind: 'pick', batch });
+  }
+
+  protected retryOcr(id: number) { void this.engine.retryOcr(id); }
+
+  protected retryAllOcr() { void this.engine.retryAllOcr(); }
+
+  protected pause() { this.engine.pause(); }
+  protected resumeProcessing() { this.engine.resumeProcessing(); }
+
+  protected readonly cancelling = signal(false);
+  protected cancelRun() {
+    this.cancelling.set(true);
+    this.engine.cancel();
   }
 
   protected resumeWith(batch: Summary, files?: InputFile[]) {

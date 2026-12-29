@@ -1,8 +1,8 @@
 // THE pattern table: one row per stamp-issuing system. No per-state code.
 // A new SHCIL state needs nothing; a new issuing system is one new row.
 
-export type NumberType = 'Certificate No.' | 'Receipt No.' | 'e-Franking No.';
-export type Source = 'Text' | 'OCR text' | 'QR' | 'Data Matrix' | 'Code 128' | 'Code 39' | 'e-GRAS portal';
+export type NumberType = 'Certificate No.' | 'Receipt No.' | 'e-Franking No.' | 'Serial No.';
+export type Source = 'Text' | 'OCR text' | 'QR' | 'Data Matrix' | 'Code 128' | 'Code 39' | 'e-GRAS portal' | 'Printed number';
 
 /** One piece of text found on a page. `fields` is set when a SHCIL QR was already unwrapped. */
 export interface Gathered { text: string; from: Source; fields?: Record<string, string> }
