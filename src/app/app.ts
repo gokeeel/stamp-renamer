@@ -99,7 +99,6 @@ export class App {
     return [
       { label: 'Pages read', value: rows.filter((r) => r.page).length, icon: 'bx-file', tone: '', status: '' },
       { label: 'Renamed', value: n('Renamed'), icon: 'bx-check-circle', tone: 'ok', status: 'Renamed' },
-      { label: 'Edited by hand', value: n('Edited'), icon: 'bx-edit', tone: 'ok', status: 'Edited' },
       { label: 'Duplicates', value: n('Duplicate'), icon: 'bx-copy', tone: 'warn', status: 'Duplicate' },
       { label: 'To check', value: n('Check'), icon: 'bx-error', tone: 'warn', status: 'Check' },
       { label: 'No stamp found', value: n('No stamp found'), icon: 'bx-search-alt', tone: 'warn', status: 'No stamp found' },

@@ -71,7 +71,6 @@ import { StampTable } from './stamp-table';
                   @if (canCarryOn(b) && !isRunning(b)) { <button class="btn btn-sm btn-primary" (click)="resume.emit(b)"><i class="bx bx-play"></i> Resume</button> }
                   <button class="btn btn-sm btn-outline-primary" (click)="view(b)">View</button>
                   <button class="btn btn-sm btn-outline-primary" (click)="csv(b)">CSV</button>
-                  @if (!isRunning(b)) { <button class="act" (click)="remove(b)" title="Delete from history" [attr.aria-label]="'Delete ' + b.name + ' from history'"><i class="bx bx-trash"></i></button> }
                 </td></tr>
             }</tbody></table></div>
         } @else {
@@ -163,9 +162,30 @@ export class HistoryView {
 
 const day = (at: number) => { const d = new Date(at), two = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
 
-/** The whole history as one CSV, with the batch and its date in front of every row. */
+/** The whole history as one CSV, with a summary section first then all rows. */
 export async function saveHistoryCsv(history: HistoryService): Promise<void> {
   const { rows, batchOf } = await history.everything();
-  const csv = toCsv(rows, [{ header: 'Batch', value: (r) => batchOf.get(r)?.name ?? '' }, { header: 'Read on', value: (r) => day(batchOf.get(r)?.at ?? 0) }]);
-  download(new Blob([csv], { type: 'text/csv' }), `stamp history - ${day(Date.now())}.csv`);
+  const batches = history.batches();
+
+  // --- Summary section ---
+  const summaryHeader = 'Batch,Date,Files,Pages,Renamed,Duplicates,Check,No stamp found,Errors,Status';
+  const summaryRows = batches.map((b) => {
+    const bRows = rows.filter((r) => batchOf.get(r)?.id === b.id);
+    const count = (s: string) => bRows.filter((r) => r.status === s).length;
+    return [
+      b.name, day(b.at), b.files, b.pages,
+      count('Renamed') + count('Edited'), count('Duplicate'), count('Check'),
+      count('No stamp found'), count('Error'), stateOf(b),
+    ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
+  });
+  const summarySection = ['\uFEFFSTAMP HISTORY SUMMARY', summaryHeader, ...summaryRows].join('\r\n');
+
+  // --- Detail section ---
+  const detailSection = toCsv(rows, [
+    { header: 'Batch', value: (r) => batchOf.get(r)?.name ?? '' },
+    { header: 'Read on', value: (r) => day(batchOf.get(r)?.at ?? 0) },
+  ]).replace('\uFEFF', ''); // BOM already added above
+
+  const combined = summarySection + '\r\n\r\nDETAIL — ALL PAGES\r\n' + detailSection;
+  download(new Blob([combined], { type: 'text/csv' }), `stamp history - ${day(Date.now())}.csv`);
 }
