@@ -617,3 +617,297 @@ Golden run, 751 pages (Dec 2026):
 | **How does the timer know to freeze during Pause?** | `engine.service.ts`, `app.ts` | `pause()` sets `progress.paused = true` and records `_pausedAt = Date.now()`. `resumeProcessing()` shifts `startedAt` by the paused duration. The interval in `app.ts` constructor only calls `this.now.set(Date.now())` when `!p.paused`. | In DevTools → Sources → pause on `resumeProcessing()`. Inspect `_pausedAt` and the `startedAt` before and after. The difference equals the pause duration in ms. |
 | **How does the app handle a PDF with JPEG 2000 / JBIG2 compression?** | `page-reader.ts` | `openPdf()` → `getDocument({ wasmUrl: '/pdfjs/wasm/' })` | JPEG 2000 and JBIG2 are decompressed by WASM decoders shipped at `/pdfjs/wasm/`. Without them, `page.render()` would draw blank. The `wasmUrl` option tells PDF.js where to find `openjpeg.wasm` and `jbig2dec.wasm`. DevTools → Network → filter `wasm` — you'll see these loaded on first encounter of such a PDF. |
 | **What is the `Seen before` warning and when does it fire?** | `history.service.ts`, `engine.service.ts` | `seenBefore()` in `history.service.ts`; called by `withSeen()` in `engine.service.ts` on every `add()` and `edit()` | At the start of each batch, `pastNumbers()` loads every number from all previous batches into a `Map<string, PastScan[]>`. As each page is read, `seenBefore()` looks up its number. If found in a *different* scan (different path, or same path but different size), it sets `r.seen = "Already in BFL-PB, 22 Dec"`. The yellow "Seen before" tile shows the count. It is a warning only — it never changes the status. |
+
+---
+
+## Real-World Guardrails & Edge-Case Playbook
+
+---
+
+### 1. Duplicate Stamp & Filename Collision Guardrails (`batch.ts`)
+
+**The Risk:** A user drops the same folder twice, uploads a multi-page PDF where two pages hold the same stamp, or two separate files from different vendors resolve to the same certificate number. Without a guardrail, two files would be silently written to `renamed/IN-KA86100058279521J.pdf` and one would overwrite the other.
+
+**Exact Code Logic:**
+
+`finalise()` in `batch.ts` runs after every page is added (`engine.service.ts → add()`) and after every edit (`engine.service.ts → edit()`). It counts occurrences of every number:
+
+```typescript
+// batch.ts → finalise()
+const count = new Map<string, number>();
+for (const r of rows) if (r.number) count.set(r.number, (count.get(r.number) ?? 0) + 1);
+return rows.map((r) => {
+  const dup = !!r.number && count.get(r.number)! > 1;
+  const status: Status = dup ? 'Duplicate'
+    : r.status === 'Duplicate' ? (r.readFrom === 'Edited' ? 'Edited' : 'Renamed')
+    : r.status;
+  const newName = status === 'Error' ? ''
+    : (status === 'Renamed' || status === 'Edited') && r.number
+      ? `renamed/${r.number}.pdf`
+      : `check/${stem(r.file)}_p${r.page}.pdf`;
+  return { ...r, status, note, newName };
+});
+```
+
+**What this means in practice:**
+- If 3 pages share the same number, all 3 become `Duplicate`. The ZIP puts all 3 in `check/` (not `renamed/`), so nothing is lost.
+- If a person manually edits a row's number to match an existing one, `finalise()` runs immediately and both rows flip to `Duplicate`.
+- There are **no filename suffixes** like `_dup2`. Duplicates always go to `check/` with their original filename and page number (`check/BFL-PB_p3.pdf`), which is unique.
+- The `ZIP export` in `zip.ts` has an additional filename deduplication layer: `while (names.has(n)) n = name.replace(/\.pdf$/, ` (${++k}).pdf`)` — this handles the rare case where two different stamps in `check/` produce the same `check/` path.
+
+**How to show it live:**
+1. Upload any PDF that has two identical stamp pages (photocopy of same stamp).
+2. As soon as the second page is read, both rows instantly turn to **Duplicate** in the table.
+3. Click the **Duplicates** tile to filter. Check the **New file name** column — both say `check/...`, not `renamed/`.
+4. DevTools → Application → IndexedDB → `batches` → your batch → expand `rows` → find both rows, confirm `status: "Duplicate"` and `newName: "check/..."`.
+
+---
+
+### 2. Low-Confidence & "Check" Status Guardrails (`page-reader.ts` & `serial-reader.ts`)
+
+**The Risk:** OCR and QR readers make errors. Auto-renaming a file to a wrong number is worse than leaving it unread — a stamp paper incorrectly named to a different certificate number creates legal risk.
+
+**Every condition that forces `Check` status:**
+
+| Trigger | File | Exact condition |
+|---|---|---|
+| Code 128 barcode only (no QR) | `page-reader.ts` | `code.from === 'Code 128'` → `partial = 'Only the certificate number (barcode)'` → `status: 'Check'` |
+| Bihar Data Matrix beside e-Stamp QR | `page-reader.ts` | `code.from === 'Data Matrix' && (unreadQr \|\| /Bihar/.test(text))` → `partial` set → `Check` |
+| Text layer says one number, QR says another | `page-reader.ts` | `if (code && code.number !== trusted.number)` → `status: 'Check', note: 'Text says X, code says Y'` |
+| OCR text layer only (scanner app text, renderingMode 3) | `page-reader.ts` | `textMatches.length === 1` with no code match → `result(textMatches[0], 'Check', 'Read from the scan app's OCR text only')` |
+| Traditional paper printed number | `page-reader.ts` / `serial.ts` | `readSerial()` returns a number → always `status: 'Check'` — printed numbers have no checksum |
+| Person edits a number with a format problem | `batch.ts` | `numberProblem()` returns a reason string → `status: 'Check'` in `editNumber()` |
+| Retry OCR finds a number | `serial-reader.ts` | `readCertNumber()` returns a number → `status: 'Check', readFrom: 'OCR retry'` — always requires human confirmation |
+| Multiple stamp numbers on one page | `page-reader.ts` | `codeMatches.length > 1` → `status: 'Check', note: 'N stamp numbers on one page'` |
+
+**The OCR ambiguity problem in detail:**
+
+`normaliseOcrText()` in `serial-reader.ts` applies deterministic character fixes — it does **not** use Tesseract confidence scores. This is intentional: a substitution like `O→0` applied to `IN-KA...` is always correct (the state code is always 2 letters, the rest always digits). For Bihar `BR...` numbers, the body is normalised then trimmed to exactly 21 digits. If after normalisation the result matches no known pattern, `findMatches()` returns empty and the row stays `No stamp found`.
+
+**How to show it live:**
+1. Find a row marked `Check`. Its **Note** column says the exact reason (e.g. "Only the certificate number (barcode); other fields missing").
+2. To show the QR-vs-text mismatch: open DevTools → Sources → set a breakpoint in `page-reader.ts` at the line `if (code && code.number !== trusted.number)`. Reload with a stamp that has both a text layer and a QR.
+3. For OCR retry: click **Retry OCR** on a `No stamp found` row. If it finds a number, the row becomes `Check` (never auto-Renamed). The **Note** says "Read by OCR from printed text; compare with the stamp".
+
+---
+
+### 3. Crash, Refresh & Tab-Close Recovery (`resume.ts`, `history.service.ts`, `page-store.ts`)
+
+**The Risk:** A user is 300 pages into a 500-page batch. The browser crashes or they accidentally close the tab. All progress is lost and they have to start over from page 1.
+
+**How it is prevented:**
+
+**Auto-save every 2 seconds:**
+```typescript
+// engine.service.ts
+const SAVE_MS = 2000;
+private saveSoon(): void {
+  if (!this.saveTimer)
+    this.saveTimer = window.setTimeout(() => void this.saveNow(), SAVE_MS);
+}
+```
+`saveNow()` calls `history.save(batch)` which does an atomic IndexedDB write of both the `summaries` and `batches` stores in one transaction. At most 2 seconds of work is ever lost.
+
+**File fingerprinting with `signatureOf()`:**
+```typescript
+// resume.ts → signatureOf()
+// cyrb53 hash of "path:size" for every file, sorted, joined
+export function signatureOf(files: BatchFile[]): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (const ch of files.map((f) => `${f.path}:${f.size}`).sort().join('\n')) {
+    const c = ch.codePointAt(0)!;
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  return `${files.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+```
+The signature is stored with the batch. When the user picks a folder again, `app.ts → startStaged()` calls `signatureOf()` on the new selection and finds the matching saved batch. No file contents are re-read to do this.
+
+**Smart resume with `planResume()`:**
+```typescript
+// resume.ts → planResume()
+// Files matched by path first, then by name+size (handles folder moves)
+const again = (r: StampRow) => files.has(r.path) && (canResume(r) || changed.has(r.path));
+const kept = b.rows.filter((r) => !again(r)); // already-read pages are kept as-is
+```
+Only pages with `canResume(r) === true` are re-read. `canResume` returns true for `Error` rows with causes `internet`, `reader`, `portal`, `moved`, `other` — and false for `locked` and `notpdf` (permanent failures not worth retrying).
+
+**IndexedDB layout:**
+- Database: `stamp-renamer` (version 1)
+- Store `summaries` — keyPath `id` — one `Summary` per batch (light, shown in History list)
+- Store `batches` — keyPath `id` — one full `Batch` per batch (all `StampRow[]`)
+
+**How to show it live:**
+1. Start reading a large folder (20+ files).
+2. After ~5 files, force-close the tab (Ctrl+W or close button — do not click Cancel).
+3. Reopen `localhost:4200`. The "X is not finished — Resume?" banner appears immediately.
+4. Before resuming: DevTools → Application → IndexedDB → `stamp-renamer` → `batches` → click your batch. Expand `rows` and count — only the pages read before close are there.
+5. Click Resume, pick the same folder. Watch the table: already-read rows appear instantly (from IndexedDB), and reading continues from the first unread page.
+
+---
+
+### 4. Browser Memory & Large-Folder Crash Protection (`engine.service.ts`, `stored-zip.ts`, `zip.ts`)
+
+**The Risk:** Processing 500 high-DPI PDFs means rendering hundreds of full-page images at 300 dpi (each ~12 MB). Holding them all in RAM would crash a tab well before 50 pages. Building a ZIP of 500 files in memory is similarly impossible.
+
+**How concurrent page processing is capped:**
+
+```typescript
+// engine.service.ts → run()
+lanes = await readers.lanes(this.lanes()); // 1, 2, or 4
+await Promise.all(lanes.map(async (decode) => {
+  for await (const job of jobs) await this.process(job, decode);
+}));
+```
+
+Each lane is one ZXing/ZBar WASM worker. With 2 lanes (default), at most 2 pages exist in memory at once. The `at300()` helper renders the page once and returns copies:
+```typescript
+// page-reader.ts
+const at300 = async () => {
+  const d = await (drawn300 ??= render(page, 300));
+  return new ImageData(new Uint8ClampedArray(d.data), d.width, d.height); // copy
+};
+```
+After the last pass uses the image, `canvas.width = canvas.height = 0` immediately releases the GPU bitmap. PDF.js frees the page's images after `release()` calls `task.destroy()`.
+
+**Worker cleanup after a run:**
+```typescript
+// engine.service.ts → run() finally block
+readers.close();     // terminates all ZXing/ZBar WASM workers → frees WASM heap
+this.serial.close(); // terminates Tesseract worker → frees 40 MB WASM heap
+```
+In `serial.ts`: `close()` calls `worker.terminate()` and sets `this.worker = undefined`. The GC can then reclaim the WASM memory.
+
+**ZIP export memory protection:**
+
+`StoredZip` in `stored-zip.ts` never holds more than one file in memory at a time. Each file is added as a `Blob` reference — the browser keeps it on disk or in its own cache, not in the JS heap. For multi-page PDFs, `pageStore()` in `page-store.ts` writes cut pages to the browser's **Origin Private File System** (`navigator.storage.getDirectory()`), 32 MB at a time (`LOT = 32e6`). The ZIP points to those files by reference. Result: a 500-file ZIP uses ~32 MB peak RAM regardless of total size.
+
+**How to show it live:**
+1. Press `Shift+Esc` in Chrome → Task Manager. Note the tab's memory before starting.
+2. Start a large batch (50+ files). Watch memory — it rises slightly as workers load, then stays flat (not proportional to file count).
+3. After the batch finishes, check memory again — it drops as `readers.close()` runs. The tab's memory should be nearly the same as before the run.
+4. DevTools → Sources → Threads panel: during a run you see `barcode-worker` threads. After it finishes, they are gone.
+
+---
+
+### 5. Corrupted, Encrypted & Non-Stamp File Guardrails
+
+**The Risk:** A folder of 300 stamps contains 3 password-locked PDFs, 2 Excel files, and 1 corrupted 0-byte file. Without guardrails, the first bad file crashes the whole batch.
+
+**How the batch runner isolates failures:**
+
+Each file's work is isolated inside `jobs()` and `process()` in `engine.service.ts`. A failure in one file never touches the others:
+
+```typescript
+// engine.service.ts → jobs() — file-level guard
+try {
+  task = openPdf(new Uint8Array(await file.arrayBuffer()));
+  pdf = await inTime(task.promise);
+  if (!pdf.numPages) throw new Error('it has no pages');
+} catch (e) {
+  void task?.destroy().catch(() => {});
+  const cause = causeOf(e);  // → 'locked' | 'damaged' | 'notpdf' | 'other'
+  yield { seq, base, cause, error: cause === 'locked'
+    ? 'Password-protected PDF'
+    : `PDF could not be opened: ${(e as Error)?.message}` };
+  continue; // ← moves to the next file; nothing crashes
+}
+```
+
+`causeOf()` in `errors.ts` classifies every exception:
+
+| Exception | `cause` value | Resume? | Note shown |
+|---|---|---|---|
+| `PasswordException` | `locked` | No | "Password-protected PDF" |
+| `InvalidPDFException` or "no pages" | `damaged` | No | "Damaged or empty PDF" |
+| `NotFoundError` / `NotReadableError` | `moved` | Yes | "File moved or changed" |
+| Network/fetch failure | `internet` | Yes | "Internet dropped while reading" |
+| Non-PDF extension | `notpdf` | No | "Not a PDF" |
+| Worker crash | `reader` | Yes | "The reader stopped working" |
+
+**The `inTime()` timeout:**
+```typescript
+// engine.service.ts
+const STUCK_MS = 4 * 60_000; // 4 minutes
+async function inTime<T>(work: Promise<T>): Promise<T> {
+  const stuck = new Promise<never>((_, fail) =>
+    window.setTimeout(() => fail(new ReaderStopped('The PDF reader stopped answering')), STUCK_MS));
+  return Promise.race([work, stuck]);
+}
+```
+A page that hangs for 4 minutes is classified as `cause: 'reader'` and can be resumed. It never blocks the other pages.
+
+**Non-PDF files:** `jobs()` checks the filename extension before attempting `openPdf()`:
+```typescript
+if (!/\.pdf$/i.test(file.name)) {
+  yield { seq, base, error: 'Not a PDF', cause: 'notpdf' };
+  continue;
+}
+```
+Excel, images, and Word files get an `Error` row immediately with no attempt to open them.
+
+**How to show it live:**
+1. Add a text file (rename it `.pdf`) to your stamp folder. Run the batch. That file appears as a red **Error** row with note "Not a PDF".
+2. The rest of the batch continues reading normally — the bad file is a one-row error, not a crash.
+3. DevTools: open the console while a batch runs. No unhandled promise rejections appear even when files fail — all errors are caught and stored as rows.
+
+---
+
+### 6. External Portal & Network Failure Guardrails (QR URLs & Haryana e-GRAS)
+
+**The Risk:** A stamp's QR code links to `egrashry.nic.in` (the Haryana government portal). If the portal is down, times out, or the browser extension is not installed, the app must not hang forever — and must not mark the page as Error when the stamp is otherwise readable.
+
+**How the portal call is guarded:**
+
+```typescript
+// page-reader.ts → inside the passes loop
+const egras = codes.find((c) => EGRAS.test(c.text))?.text;
+// EGRAS = /^https?:\/\/egrashry\.nic\.in\//i
+
+if (!found.some(strong) && egras && portal && !portalNote) {
+  try {
+    found.push(...findMatches([{ text: await portal(egras), from: 'e-GRAS portal' }]));
+    portalNote = 'Read from the e-GRAS portal soft copy';
+  } catch (e) {
+    portalNote = `e-GRAS portal could not be read: ${(e as Error).message}`;
+    cause = navigator.onLine ? 'portal' : 'internet';
+    // ← does NOT throw; loop continues to next pass
+  }
+}
+```
+
+The `portal()` function is a chained promise in `engine.service.ts` — requests go one at a time with a 500 ms gap to avoid flooding the government server. It calls the browser extension (`egras-extension.ts → viaExtension()`) if available, otherwise the local relay `/api/egras?u=<url>`.
+
+**Extension check in `egras-extension.ts`:**
+```typescript
+export function hasExtension(): boolean {
+  return typeof (window as any).__egrasReady === 'function';
+}
+export async function viaExtension(url: string): Promise<Uint8Array> {
+  return new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error('Extension did not respond')), 10_000);
+    (window as any).__egrasReady(url, (data: ArrayBuffer) => { clearTimeout(timer); ok(new Uint8Array(data)); });
+  });
+}
+```
+A 10-second timeout on the extension call. If the extension is missing or unresponsive, it falls back to the server relay. If the relay also fails, the `catch` block records the reason in `portalNote` and sets `cause = 'portal'`. The page keeps reading — the remaining passes (text layer, serial OCR) still run.
+
+**What the user sees:**
+- If the portal is down: row gets `No stamp found` with `why = 'portal'`. The "Why no stamp found" section above the table shows "The Haryana government site did not answer — Can resume later". The row is resumable: when the portal is back, clicking Resume re-fetches only those pages.
+- `cause = 'internet'` when `navigator.onLine` is false — Resume re-fetches when connection is restored.
+- `cause = 'portal'` when online but the government server failed — Resume re-fetches when the site is back.
+
+**DOQFY's own QR is filtered out:**
+```typescript
+// page-reader.ts
+const DOQFY = /doqfy\.in/i;
+const seen = all.filter((c) => !DOQFY.test(c.text)); // DOQFY QR always excluded
+```
+Doqfy adds its own QR to processed stamps (a link back to the Doqfy platform). This is filtered before `findMatches()` so it never accidentally names a page. Only the original issuer's code counts.
+
+**How to show it live:**
+1. Disconnect from the internet while reading a Haryana batch. Some rows will show `No stamp found` with the "Internet dropped" reason in the "Why" row above the table.
+2. Reconnect. Click **Resume**. The portal pages are re-fetched. Rows that were `No stamp found` become `Renamed`.
+3. DevTools → Network tab → filter by `egras` — you will see the relay calls to `/api/egras?u=...` with their response times. A timeout shows as a failed (red) request.
+
