@@ -162,41 +162,9 @@ export class HistoryView {
 
 const day = (at: number) => { const d = new Date(at), two = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
 
-/** The whole history as two-sheet XLSX: Sheet 1 = Summary (one row per batch), Sheet 2 = all page rows. */
+/** The whole history as one CSV, with the batch and its date in front of every row. */
 export async function saveHistoryCsv(history: HistoryService): Promise<void> {
   const { rows, batchOf } = await history.everything();
-  const batches = history.batches();
-  const ExcelJS = await import('exceljs');
-  const wb = new ExcelJS.Workbook();
-  wb.created = new Date();
-
-  // --- Sheet 1: Summary ---
-  const summary = wb.addWorksheet('Summary');
-  summary.addRow(['Batch', 'Date', 'Files', 'Pages', 'Renamed', 'Duplicates', 'Check', 'No stamp found', 'Errors', 'Status']);
-  for (const b of batches) {
-    const bRows = rows.filter((r) => batchOf.get(r)?.id === b.id);
-    const count = (s: string) => bRows.filter((r) => r.status === s).length;
-    summary.addRow([b.name, day(b.at), b.files, b.pages, count('Renamed') + count('Edited'), count('Duplicate'), count('Check'), count('No stamp found'), count('Error'), stateOf(b)]);
-  }
-  summary.getRow(1).font = { bold: true };
-  summary.columns.forEach((col) => { col.width = 18; });
-
-  // --- Sheet 2: All pages ---
-  const detail = wb.addWorksheet(`stamp history - ${day(Date.now())}`);
-  const headers = ['Batch', 'Read on', 'Original file', 'Page', 'Pages in file', 'New file name', 'Status', 'Number', 'Number type', 'Stamp system', 'State', 'Read from', 'Issued', 'Stamp duty', 'First party', 'Second party', 'Note'];
-  detail.addRow(headers);
-  for (const r of rows) {
-    const b = batchOf.get(r);
-    detail.addRow([b?.name ?? '', day(b?.at ?? 0), r.path, r.page, r.pages, r.newName, r.status, r.number, r.numberType, r.system, r.state, r.readFrom,
-      r.fields['issued'] ?? r.fields['Stamp Paper Purchased on'] ?? '',
-      r.fields['stamp_duty'] ?? r.fields['Amount of Stamp Paper Purchased in Numeral'] ?? '',
-      r.fields['first_party'] ?? r.fields['First Party Name'] ?? '',
-      r.fields['second_party'] ?? r.fields['Second Party Name'] ?? '',
-      [r.note, r.seen].filter(Boolean).join('. ')]);
-  }
-  detail.getRow(1).font = { bold: true };
-  detail.columns.forEach((col) => { col.width = 22; });
-
-  const buf = await wb.xlsx.writeBuffer();
-  download(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `stamp history - ${day(Date.now())}.xlsx`);
+  const csv = toCsv(rows, [{ header: 'Batch', value: (r) => batchOf.get(r)?.name ?? '' }, { header: 'Read on', value: (r) => day(batchOf.get(r)?.at ?? 0) }]);
+  download(new Blob([csv], { type: 'text/csv' }), `stamp history - ${day(Date.now())}.csv`);
 }
