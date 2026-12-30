@@ -1,4 +1,4 @@
-# Stamp Renamer — Complete Guide
+# Stamp Renamer — Complete Guide & Demo Playbook
 
 ---
 
@@ -290,3 +290,330 @@ interface Progress {
 | `theme.ts` | Dark/light theme: ripple animation from click point |
 | `stored-zip.ts` | Streams large ZIPs via IndexedDB to avoid memory spikes |
 | `shcil-envelope.ts` | Parses the SHCIL QR payload envelope format |
+
+---
+
+## Deep-Dive: The Fallback Waterfall
+
+`page-reader.ts → readPage()` runs these steps in order. Each step only runs if the previous one yielded no "strong" match (defined as: a match whose `from` is not `Code 128` and not `Data Matrix`, checked via `const strong = (m: Match) => m.from !== 'Code 128' && m.from !== 'Data Matrix'`).
+
+---
+
+### Step 0 — PDF Text Layer (runs before any image work)
+
+**File:** `page-reader.ts` → `pageText()` + `readPage()`
+
+**Trigger condition:** Always runs first, unconditionally, using `page.getTextContent()`.
+
+**How it works:**
+```typescript
+// page-reader.ts → pageText()
+const content = await page.getTextContent();
+const text = content.items.map((i) => ('str' in i ? i.str + (i.hasEOL ? '\n' : ' ') : '')).join('');
+// ocr=true when renderingMode === 3 (invisible OCR text added by a scanner app — trusted less)
+const ocr = ops.fnArray.some((fn, k) => fn === OPS.setTextRenderingMode && ops.argsArray[k][0] === 3);
+```
+
+If the text layer has exactly one "trusted" match (non-OCR, with stamp_duty field present), **the page is returned immediately** — no rendering, no QR decode, no Tesseract. This is the fastest path and covers most clean scanned uploads from portal websites.
+
+**What fails it:** Text layer is empty (a photo scan with no OCR), or the layer has OCR text (renderingMode 3), or the number is there but `stamp_duty` is missing.
+
+---
+
+### Step 1 — QR/Barcode Decode + `qr-grid` Layout Learning
+
+**File:** `page-reader.ts` → `readPage()` passes array; `qr-decode.ts` does the decode; `qr-grid.ts` (`QrSpots`) learns positions.
+
+**Trigger condition:**
+```typescript
+// page-reader.ts — the text layer either empty or incomplete
+// Falls into the passes loop. First pass = 'QR area':
+['QR area', async () =>
+  (await Promise.all(scans.map((i) =>
+    decode(new ImageData(new Uint8ClampedArray(i.data), i.width, i.height),
+           'area', spots?.get())   // <-- passes known QR locations from qr-grid
+  ))).flat()
+]
+```
+
+The `spots?.get()` call returns the last two QR locations found in this batch. The decoder crops to those areas first, then tries the whole image. This means page 2 of the same vendor's folder reads 3× faster if page 1 found a QR.
+
+**How it works under the hood:**
+- `barcode-readers.ts` creates 1/2/4 ZXing WASM workers (the lane count the person chose).
+- ZXing runs first. If it fails, ZBar is tried on the same image.
+- The pass name sequence is: `QR area` (scan pixels), `300 dpi` (page drawn), `scan 2x` (scan enlarged 2×), `darkest colour` (coloured ink isolation for Telangana), `600 dpi` (high-res draw), `decoder` (own ZXing on greyscale).
+- Low-DPI scans (≤250 dpi detected by comparing scan pixel size to page viewport size) skip the `600 dpi` pass — enlarging a blurry 200 dpi scan 3× adds nothing.
+
+**QrSpots learning:**
+```typescript
+// qr-grid.ts
+add(a: Area): void {
+  // keeps at most 4 non-overlapping spots, most recent first
+  this.spots = [a, ...this.spots.filter(s => !(overlaps))].slice(0, 4);
+}
+get(): Area[] { return this.spots.slice(0, 2); } // only last 2 passed to decoder
+```
+
+**SHCIL QR payload (`shcil-envelope.ts`):** SHCIL QR codes start with `ES01`. `codesToGathered()` calls `unwrapShcil()` which parses the binary envelope and returns structured `fields` (certificate_no, stamp_duty, parties, etc.) — no regex needed.
+
+**What fails it:** QR is blurred, torn, covered by a watermark, or the scan is below 150 dpi. The `unreadQr` flag is set when codes are detected but cannot be parsed.
+
+---
+
+### Step 2 — QR URL Portal Fetch
+
+**File:** `page-reader.ts` → inside the passes loop
+
+**Trigger condition:**
+```typescript
+const egras = codes.find((c) => EGRAS.test(c.text))?.text;
+// EGRAS = /^https?:\/\/egrashry\.nic\.in\//i
+if (!found.some(strong) && egras && portal && !portalNote) {
+  // No strong stamp number yet, but QR decoded to a Haryana e-GRAS URL
+  found.push(...findMatches([{ text: await portal(egras), from: 'e-GRAS portal' }]));
+}
+```
+
+`portal()` is injected from `engine.service.ts`. It chains requests one at a time (rate-limited to avoid flooding the government server) via `/api/egras?u=<url>` server relay, or via `viaExtension()` if the user has the browser extension installed (`egras-extension.ts`).
+
+**What it fetches:** The soft copy PDF from the Haryana e-GRAS portal. `pdfText()` extracts its text, then `findMatches()` finds the certificate number.
+
+**What fails it:** Government site is down, network offline (`cause = 'internet'`), or the relay `/api/egras` is not running.
+
+---
+
+### Step 3 — Quick Check (Early Exit for Agreement Pages)
+
+**File:** `page-reader.ts` → after the `300 dpi` pass
+
+**Trigger condition:**
+```typescript
+if (name === '300 dpi' && !codes.length && !textMatches.length) {
+  const signs = (await decode(await at300(), 'look')).length;
+  if (!signs) { quick = true; break; } // no code-like shapes anywhere → skip slow steps
+}
+```
+
+`'look'` mode runs a fast scan for any code-like pattern. If nothing is found after the 300 dpi render, the remaining slow steps (600 dpi, decoder) are skipped. Agreement pages and cover sheets exit here in ~1 second instead of ~30 seconds. Status set to `why = 'no-code'`.
+
+---
+
+### Step 4 — Red-Ink Serial OCR (Traditional Paper)
+
+**File:** `serial.ts` → `redInk()`, `artworkEnd()`, `findSerial()`; called via `serial.read` passed into `readPage()`
+
+**Trigger condition:**
+```typescript
+// page-reader.ts — only when stampType === 'traditional' OR after all code passes fail
+if (type !== 'traditional' && !codeMatches.length && !textMatches.length && !links && !cause) {
+  const serial = await printed();
+}
+```
+
+**How it works:**
+1. `artworkEnd()` scans the upper half of the 300 dpi image for coloured rows >50% wide — this finds the decorative border of traditional stamp paper. The number is printed just below it.
+2. `redInk()` isolates red/orange pixels (condition: `r > 110 && r - green > gap`) in a strip around that position. Run three times with `gap` values of 50, 35, 70 to handle faded or vivid ink.
+3. The result is a black-on-white image of only red ink. If fewer than 800 red pixels are found (`MIN_RED`), it returns `null` immediately — no Tesseract call.
+4. Tesseract reads the cropped image. `findSerial()` looks for patterns like `BB 522753`, `85AA 084001`, `B 460101` (regex: `(\d{1,2}) ?([A-Z]{1,2}) ?(\d{6})`). `inkLeft()` checks if ink exists just left of the first detected word — if so, the number is truncated and is not returned.
+5. Status is always `Check` (printed numbers have no checksum).
+
+---
+
+### Step 5 — Manual Retry OCR (4-Crop Black-Text Pipeline)
+
+**File:** `serial-reader.ts` → `SerialReader.readCertNumber()`
+
+**Trigger condition:** User clicks "Retry OCR" button in the toolbar. Called by `engine.service.ts → retryAllOcr()` for every row with `status === 'No stamp found'`.
+
+**How it works — the 4 crops:**
+
+```typescript
+// serial-reader.ts → readCertNumber()
+const crops: [number, number][] = [
+  [0.0, 0.40],  // top 40% — SHCIL layout (most states: TN, PB, AP, KA, KL, HP…)
+  [0.70, 1.0],  // bottom 30% — some state layouts print number at bottom
+  [0.40, 0.75], // middle section — Bihar / Haryana layouts
+  [0.75, 1.0],  // bottom 25% — tightest bottom crop
+];
+```
+
+For each crop:
+1. Slice `page.data` vertically: `page.data.slice(y0 * width * 4, y1 * width * 4)`.
+2. **Binarise:** For every pixel, if `(r+g+b)/3 < 140` AND `max(r,g,b) - min(r,g,b) < 60` → set black; else white. The brightness threshold of 140 (not 100) catches black text printed on pink/salmon backgrounds (Punjab BFL stamps).
+3. Run Tesseract with `PSM.SPARSE_TEXT` and `user_defined_dpi: '300'`.
+4. Run `normaliseOcrText()` on the result:
+   - Strips spaces inside number runs: `"BR038163911 795424" → "BR038163911795424"`
+   - In SHCIL `IN-XX...` numbers: replaces `O→0`, `C→0`, `B→8`, `I/l→1` in the digit section only
+   - In Bihar `BR...` numbers: same substitutions, then trims to exactly 21 digits
+5. Run `findMatches()` on the normalised text. If exactly one match → return it.
+6. Run `extractIssuedDate()` on the same text to get the Certificate Issued Date.
+
+**Character normalisation rules (all in `serial-reader.ts → normaliseOcrText()`):**
+
+| OCR error | Fix applied | Why |
+|---|---|---|
+| `O` in digits | → `0` | Letter O looks like zero |
+| `C` in digits | → `0` | Curved C looks like zero at low DPI |
+| `B` in digits | → `8` | Letter B looks like eight |
+| `I` or `l` in digits | → `1` | Capital I / lowercase l look like one |
+| Space mid-number | Removed | Bihar numbers split across OCR word boundaries |
+
+---
+
+## "Show, Don't Just Tell": Live Browser & Code Inspection Guide
+
+### Where History & Auto-Save Live
+
+**IndexedDB database name:** `stamp-renamer` (version 1)
+
+**Object stores:**
+
+| Store | Key | Contents |
+|---|---|---|
+| `summaries` | `id` (UUID string) | Light `Summary` object: name, date, file count, renamed count, errors — shown in the History list |
+| `batches` | `id` (UUID string) | Full `Batch` object: all `StampRow[]`, file list, removed list |
+
+**How to inspect in DevTools:**
+1. Open Chrome/Edge. Go to the app at `localhost:4200`.
+2. Press `F12` → **Application** tab → **Storage** → **IndexedDB** → `stamp-renamer` → expand to see `summaries` and `batches`.
+3. Click `summaries` → see one row per batch. Click `batches` → click any row → expand to see the full `rows` array with every `StampRow`.
+4. The `id` field is a UUID. The `rows` array grows in real time during a run — refresh the store view by clicking it again while a batch is running.
+
+**How to see the 2-second auto-save live:**
+1. Start reading a batch.
+2. In DevTools → **Application** → **IndexedDB** → `batches` → click your batch row.
+3. Watch the `rows` array length. It grows every ~2 seconds as `saveSoon()` fires.
+4. The source: `engine.service.ts`:
+   ```typescript
+   private saveSoon(): void {
+     if (!this.saveTimer)
+       this.saveTimer = window.setTimeout(() => void this.saveNow(), 2000); // SAVE_MS = 2000
+   }
+   ```
+   `saveNow()` calls `history.save(batch)` which does an IndexedDB `put` on both stores in one transaction.
+
+**Persistence guarantee:** Each batch calls `navigator.storage.persist()` at the start of `history.service.ts → begin()`. This requests the browser not to evict the data under storage pressure. Chrome shows a "Storage is persistent" indicator in DevTools → **Application** → **Storage**.
+
+---
+
+### How Resume & Duplicate Detection Work
+
+#### Resume — signatureOf() and planResume()
+
+**File:** `resume.ts`
+
+`signatureOf()` creates a fingerprint of the file list using the cyrb53 hash algorithm:
+```typescript
+// resume.ts → signatureOf()
+export function signatureOf(files: BatchFile[]): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (const ch of files.map((f) => `${f.path}:${f.size}`).sort().join('\n')) {
+    // cyrb53 hash — fast, non-cryptographic, good distribution
+    const c = ch.codePointAt(0)!;
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  return `${files.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+```
+The signature is stored with every batch. When new files are picked, `startStaged()` in `app.ts` calls `signatureOf()` on the new selection and looks for a match in `history.batches()`. A match triggers the "carry on?" prompt.
+
+**How to trigger it live:**
+1. Start a batch with a 10-file folder.
+2. After 3 files, click Cancel.
+3. Close the tab and reopen `localhost:4200`.
+4. Pick the same folder again. The app shows "X is not finished — Resume?"
+
+`planResume()` decides what to re-read:
+```typescript
+// resume.ts → planResume()
+// Files matched by path first, then by name+size (handles folder moves)
+// Pages already read successfully are kept; only canResume() rows get re-read
+const again = (r: StampRow) => files.has(r.path) && (canResume(r) || changed.has(r.path));
+const kept = b.rows.filter((r) => !again(r));
+```
+`canResume(r)` returns true for Error rows with causes like `timeout` or `portal` (temporary failures), not for `locked` or `notpdf` (permanent).
+
+#### Duplicate Detection — finalise()
+
+**File:** `batch.ts → finalise()`
+
+```typescript
+export function finalise(rows: StampRow[]): StampRow[] {
+  const count = new Map<string, number>();
+  for (const r of rows) if (r.number) count.set(r.number, (count.get(r.number) ?? 0) + 1);
+  return rows.map((r) => {
+    const dup = !!r.number && count.get(r.number)! > 1;
+    const status: Status = dup ? 'Duplicate'
+      : r.status === 'Duplicate' ? (r.readFrom === 'Edited' ? 'Edited' : 'Renamed')
+      : r.status;
+    // Renamed and Edited both go to renamed/; Check and others go to check/
+    const newName = status === 'Error' ? ''
+      : (status === 'Renamed' || status === 'Edited') && r.number
+        ? `renamed/${r.number}.pdf`
+        : `check/${stem(r.file)}_p${r.page}.pdf`;
+    return { ...r, status, note, newName };
+  });
+}
+```
+
+`finalise()` runs on every `add()` call and every `edit()`. To show it live: upload two PDFs with the same stamp number. As soon as the second one is read, both rows instantly flip to `Duplicate` in the table.
+
+---
+
+### Worker Lanes & Performance
+
+**File:** `engine.service.ts`
+
+**Lane control:**
+```typescript
+// engine.service.ts → run()
+lanes = await readers.lanes(this.lanes()); // e.g. this.lanes() = 2
+// Creates 2 BarcodeReader decode functions, each backed by its own ZXing/ZBar WASM worker
+await Promise.all(lanes.map(async (decode) => {
+  for await (const job of jobs) await this.process(job, decode);
+}));
+```
+
+**Memory cleanup:**
+```typescript
+// engine.service.ts → run() finally block
+readers.close();   // terminates all ZXing/ZBar WASM workers
+this.serial.close(); // terminates Tesseract WASM worker
+// serial.close() sets this.closed = true and calls worker.terminate()
+```
+
+**How to show active workers in DevTools:**
+1. Start a batch with 2 or 4 lanes.
+2. DevTools → **Sources** tab → **Threads** panel (left sidebar). You will see:
+   - Main thread
+   - `barcode-worker` threads (1/2/4 depending on lane setting) — these are the ZXing/ZBar WASM workers
+   - `pdf.js worker` thread
+   - `tesseract-worker` thread (after first OCR retry)
+3. After the batch finishes, check **Threads** again — `barcode-worker` and `tesseract-worker` are gone (`.terminate()` was called).
+4. DevTools → **Network** tab → filter by `wasm` — you'll see `zxing.wasm` and `zbar.wasm` loaded on first run, then served from cache.
+
+**Performance numbers from comments in `resume.ts`:**
+```
+Golden run, 751 pages (Dec 2026):
+  1 lane:  14 min 19 s, ~0.7 GB RAM, 104% CPU
+  2 lanes:  8 min 27 s, ~1.3 GB RAM, 185% CPU  ← default
+  4 lanes:  7 min 54 s, ~2.1 GB RAM, 357% CPU
+```
+
+---
+
+## "If Someone Asks…" — Question-to-Code Quick Reference
+
+| Question | File | Function | UI / DevTools proof |
+|---|---|---|---|
+| **Where is the history stored, and what happens if browser data is cleared?** | `history.service.ts` | `open()` creates `indexedDB.open('stamp-renamer', 1)` with stores `summaries` and `batches` | DevTools → Application → IndexedDB → `stamp-renamer`. Clearing "Site data" in browser settings deletes all history permanently. The CSV files you saved externally are not affected. |
+| **Why did this stamp get marked as 'Check' instead of 'Renamed'?** | `page-reader.ts`, `batch.ts` | `readPage()` returns `status: 'Check'` for: (1) Code 128 barcode only (`partial = 'Only the certificate number'`), (2) OCR text layer only (`'Read from the scan app's OCR text only'`), (3) text says one number, QR says another, (4) `numberProblem()` in `batch.ts` returns a reason when person edits | Filter to "To check" in the tile cards, click a row, check the **Note** column — it names the exact reason. |
+| **How does the app know which regex to use for SHCIL vs Bihar vs Kerala?** | `readers/systems.ts` | `SYSTEMS` array — each entry is an object `{ name, numberType, find(g: Gathered): Found[] }`. `findMatches()` in `match.ts` loops all SYSTEMS and collects every match. | Open `src/app/readers/systems.ts`. Each system is one entry. SHCIL uses `/IN-([A-Z]{2})\d{14}[A-Z]/g`. Bihar uses `/\bBR\d{21}\b/g`. Kerala checks for the label `'e-Stamp Serial Number:'`. Haryana needs `'GRN No'` to be present. No per-state switch statement exists — the patterns are self-selecting. |
+| **Why did 'Retry OCR' find a number that the initial scan missed?** | `serial-reader.ts` | `readCertNumber()` | The initial scan uses ZXing/ZBar on the QR code only. Retry OCR renders the page at 300 dpi, crops 4 regions, binarises (removes background colour), and runs Tesseract on the printed text below the QR — a completely different data source. The QR may be blurred but the printed text underneath it is still legible. Show this in DevTools → Network → after clicking Retry OCR, watch for `tesseract-core.wasm` (loaded once) and worker recognition calls. |
+| **Where does the ZIP get built without crashing the browser on huge folders?** | `export/zip.ts` + `export/stored-zip.ts` + `export/page-store.ts` | `toZip()` uses `StoredZip` + `pageStore()` | `StoredZip` (stored-zip.ts) writes the ZIP byte-by-byte without holding all files in memory — it references files on disk via `Blob` pointers. `pageStore()` writes cut pages to the browser's private file system (`navigator.storage.getDirectory()`), not RAM. Each chunk is at most 32 MB (`LOT = 32e6`). DevTools → Application → Storage → File System shows the temporary `zip-<timestamp>-<uuid>` folder while exporting. It is auto-deleted 30 minutes after the ZIP download. |
+| **Why does the same QR fail on some pages but work on others in the same file?** | `page-reader.ts` | `embeddedImages()`, the passes loop | A multi-page PDF can have pages at different scan DPIs. The embedded image extraction (`embeddedImages()`) reads the scan at its native resolution. The 2× enlargement pass upscales images ≤4300 px wide. Pages where the QR sits under a watermark or was printed at <100 dpi will fail all code passes. |
+| **What happens if two pages in a batch are manually edited to the same number?** | `batch.ts` | `editNumber()` → `finalise()` | `editNumber()` sets `status: 'Edited'`. `finalise()` runs immediately after any edit via `engine.edit()`. It counts occurrences of every number and sets `status: 'Duplicate'` on both. The person sees both rows turn to Duplicate instantly. `newName` is set to `check/...` for the duplicate. |
+| **How does the timer know to freeze during Pause?** | `engine.service.ts`, `app.ts` | `pause()` sets `progress.paused = true` and records `_pausedAt = Date.now()`. `resumeProcessing()` shifts `startedAt` by the paused duration. The interval in `app.ts` constructor only calls `this.now.set(Date.now())` when `!p.paused`. | In DevTools → Sources → pause on `resumeProcessing()`. Inspect `_pausedAt` and the `startedAt` before and after. The difference equals the pause duration in ms. |
+| **How does the app handle a PDF with JPEG 2000 / JBIG2 compression?** | `page-reader.ts` | `openPdf()` → `getDocument({ wasmUrl: '/pdfjs/wasm/' })` | JPEG 2000 and JBIG2 are decompressed by WASM decoders shipped at `/pdfjs/wasm/`. Without them, `page.render()` would draw blank. The `wasmUrl` option tells PDF.js where to find `openjpeg.wasm` and `jbig2dec.wasm`. DevTools → Network → filter `wasm` — you'll see these loaded on first encounter of such a PDF. |
+| **What is the `Seen before` warning and when does it fire?** | `history.service.ts`, `engine.service.ts` | `seenBefore()` in `history.service.ts`; called by `withSeen()` in `engine.service.ts` on every `add()` and `edit()` | At the start of each batch, `pastNumbers()` loads every number from all previous batches into a `Map<string, PastScan[]>`. As each page is read, `seenBefore()` looks up its number. If found in a *different* scan (different path, or same path but different size), it sets `r.seen = "Already in BFL-PB, 22 Dec"`. The yellow "Seen before" tile shows the count. It is a warning only — it never changes the status. |
