@@ -166,8 +166,8 @@ const day = (at: number) => { const d = new Date(at), two = (n: number) => Strin
 export async function saveHistoryCsv(history: HistoryService): Promise<void> {
   const { rows, batchOf } = await history.everything();
   const batches = history.batches();
-  const { Workbook } = await import('exceljs');
-  const wb = new Workbook();
+  const ExcelJS = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
   wb.created = new Date();
 
   // --- Sheet 1: Summary ---

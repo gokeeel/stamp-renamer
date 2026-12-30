@@ -28,8 +28,8 @@ export async function fileText(file: File): Promise<string> {
     return text;
   }
   if (ext === 'xlsx') {
-    const { Workbook } = await import('exceljs');
-    const wb = new Workbook();
+    const ExcelJS = await import('exceljs');
+    const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await file.arrayBuffer());
     const lines: string[] = [];
     wb.eachSheet((ws) => ws.eachRow((row) => { const cells: string[] = []; row.eachCell((c) => cells.push(c.text)); lines.push(cells.join('\t')); }));
