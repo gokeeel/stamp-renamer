@@ -3,7 +3,7 @@
 import { drawSquares, straighten } from './qr-grid';
 import { readDense } from './qr-decode';
 import { unwrapShcil } from '../readers/shcil-envelope';
-import { blur3, cornerSquares, darkestChannel, otsuThreshold, qrAreas, qrCorners, rgba, toGrey, upscale, UNREAD_QR, type Area, type Cleanup } from './image';
+import { blur3, sharpen, cornerSquares, darkestChannel, otsuThreshold, qrAreas, qrCorners, rgba, toGrey, upscale, UNREAD_QR, type Area, type Cleanup } from './image';
 import { prepareZXingModule, readBarcodes, type ReaderOptions } from 'zxing-wasm/reader';
 
 prepareZXingModule({
@@ -56,6 +56,9 @@ const AREA_TRIES: [scale: number, otsu: boolean, options: Partial<ReaderOptions>
   [2, true, {}], [2, false, { binarizer: 'GlobalHistogram' }], [3, true, {}], [3, false, { binarizer: 'GlobalHistogram' }],
   [3, false, { tryDenoise: true }], [2, false, { tryDenoise: true }],
 ];
+// Sharpen tries: for JPEG-compressed stamps whose QR modules are blurry (e.g. UP Kodak scans).
+// Applied before upscale+threshold in the area pass cut loop (see below).
+const SHARPEN_AMOUNTS = [1.5, 2.5];
 async function area(image: ImageData, hints: Area[] = []): Promise<Code[]> {
   const { width: w, height: h } = image, g = toGrey(image);
   const all = await readBarcodes(image, { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 8, returnErrors: true });
@@ -92,6 +95,19 @@ async function area(image: ImageData, hints: Area[] = []): Promise<Code[]> {
       // Remember where it was found (not for a learned area: re-learning its widened box would grow it page by page).
       const at = k < Math.min(found.length, 3) ? share({ x0, y0, x1, y1 }) : undefined;
       if (found2d(codes)) { out.push(...codes.map((c) => ({ ...c, area: at }))); break; }
+    }
+    // Sharpen pass: recover JPEG-blurred QR modules (e.g. UP Kodak scans).
+    if (!out.some((c) => found2d([c]))) {
+      for (const amount of SHARPEN_AMOUNTS) {
+        const sharpened = sharpen(crop, cw, ch, amount);
+        for (const s of [2, 3] as const) {
+          const big = upscale(sharpened, cw, ch, s), W = Math.round(cw * s), H = Math.round(ch * s);
+          const t = otsuThreshold(big);
+          const codes = await readWith(rgba(big, W, H, t), { tryDownscale: false });
+          if (found2d(codes)) { out.push(...codes.map((c) => ({ ...c, area: undefined }))); break; }
+        }
+        if (out.some((c) => found2d([c]))) break;
+      }
     }
   }
   if (out.some((c) => !/doqfy/i.test(c.text))) return out;

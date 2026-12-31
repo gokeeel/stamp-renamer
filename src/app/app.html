@@ -166,6 +166,11 @@
           }
         </h2>
         <div class="d-flex gap-2 position-relative" #exportBox>
+          @let checkCount = rows().filter(r => r.status === 'Check').length;
+          @if (checkCount && !progress().running) {
+            <button class="btn btn-outline-warning" (click)="renameAllCheck()" title="Force-rename all {{ checkCount }} 'To check' pages to Renamed">
+              <i class="bx bx-check-double"></i> Rename all</button>
+          }
           <button class="btn btn-outline-primary" (click)="vendorFile.click()" title="Compare with the vendor's list: PDF, Excel, CSV or text">
             <i class="bx bx-list-check"></i> Vendor list</button>
           <input #vendorFile type="file" hidden accept=".pdf,.xlsx,.csv,.txt" (change)="pickVendor(vendorFile)" />

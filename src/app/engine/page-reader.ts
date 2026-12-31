@@ -253,6 +253,7 @@ export async function readPage(page: PDFPageProxy, decode: Decode, portal?: Port
     const bihar = code.from === 'Data Matrix' && (unreadQr || /Government of Bihar|\bBR\d{6}/i.test(text));
     const partial = code.from === 'Code 128' ? 'Only the certificate number (barcode); other fields missing'
       : bihar ? 'Only the franking number was read; the page also has a QR or Bihar e-Stamp whose number was not' : '';
+    const barcodeNote = '';
     const via = code.from === 'e-GRAS portal' ? portalNote : '';
     return result(code, partial ? 'Check' : 'Renamed', [partial, via, ocrNo ? `OCR text said ${ocrNo.number}; code used` : ''].filter(Boolean).join('. '));
   }

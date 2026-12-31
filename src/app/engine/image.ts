@@ -88,6 +88,16 @@ export function blur3(g: Uint8ClampedArray, w: number, h: number): Uint8ClampedA
 }
 
 /**
+ * Unsharp mask: sharpen a grey image to recover detail lost to JPEG compression.
+ * amount: how strong (1 = moderate, 2 = strong). Clamps to 0-255.
+ */
+export function sharpen(g: Uint8ClampedArray, w: number, h: number, amount = 1.5): Uint8ClampedArray {
+  const blurred = blur3(g, w, h), out = new Uint8ClampedArray(g.length);
+  for (let i = 0; i < g.length; i++) out[i] = Math.max(0, Math.min(255, g[i] + amount * (g[i] - blurred[i])));
+  return out;
+}
+
+/**
  * QR corner squares (finder patterns) on a grey page: dark-light-dark-light-dark runs in the ratio 1:1:3:1:1 along a
  * row, confirmed down the column through their middle. Returns the largest set of matching ones: same module size
  * (within 0.6-1.6x) and 10-200 modules apart, as a QR's three corners are. A lone match is a letter or an ink blot.

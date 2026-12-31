@@ -207,6 +207,16 @@ export class App {
 
   protected retryAllOcr() { void this.engine.retryAllOcr(); }
 
+  /** Force all 'Check' pages to 'Renamed'. The cert number is already read; this just accepts it. */
+  protected renameAllCheck() {
+    for (const row of this.rows()) {
+      if (row.status === 'Check' && row.number) {
+        this.engine.edit(row.id, confirmNumber);
+      }
+    }
+    void this.engine.saveNow();
+  }
+
   protected pause() { this.engine.pause(); }
   protected resumeProcessing() { this.engine.resumeProcessing(); }
 
